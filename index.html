@@ -44,11 +44,11 @@
         <a href="./scouting.html">Búsqueda personalizada</a>
         <a href="./seguros.html">Seguros</a>
         <a href="./peritaje.html">Peritaje</a>
-        <a href="#contacto">Contacto</a>
+        <a href="#contacto">Ubicación</a>
       </nav>
 
       <nav class="header-actions" aria-label="Acciones principales">
-        <a class="btn btn-primary" href="https://wa.me/5492964588267" target="_blank" rel="noreferrer">Contacto</a>
+        <a class="btn btn-primary" href="https://wa.me/5492964588267" target="_blank" rel="noreferrer">WhatsApp</a>
       </nav>
     </div>
   </header>
@@ -70,7 +70,7 @@
       <div class="container">
         <span id="explorar-stock" class="home-anchor" aria-hidden="true"></span>
         <div class="home-section-heading">
-          <div><p class="home-eyebrow">EL PRÓXIMO PUEDE SER TUYO</p><h2 id="catalogTitle">Encontrá el tuyo.</h2></div>
+          <h2 id="catalogTitle">Vehículos disponibles</h2>
           <p id="catalogCount" class="home-catalog-count" role="status" aria-live="polite">Consultando stock…</p>
         </div>
         <div class="home-catalog-tools">
@@ -201,42 +201,39 @@
           <button type="button" class="btn btn-primary" id="applyFilters">Mostrar resultados</button>
         </div>
       </section>
-        <section id="grid" class="vehicle-grid" aria-label="Vehículos disponibles" aria-live="polite"></section>
+        <section id="grid" class="vehicle-grid" aria-label="Resultados del catálogo" aria-live="polite"></section>
       </div>
     </section>
 
     <section class="home-services" aria-labelledby="homeServicesTitle" data-home-reveal>
       <div class="container">
-        <div class="home-section-heading"><div><p class="home-eyebrow">MÁS FORMAS DE AVANZAR</p><h2 id="homeServicesTitle">Cada próximo paso cuenta.</h2></div><p class="home-section-note">Comprá, vendé o encontrá una alternativa<br>para llegar a tu próxima unidad.</p></div>
+        <div class="home-section-heading"><h2 id="homeServicesTitle">Servicios para tu vehículo</h2></div>
         <div class="home-services-grid">
           <article class="home-sell-panel">
             <img src="./imagenes/servicios/consignacion-stock.webp" alt="Jeep exhibido en el salón de RG Cars TDF" width="720" height="1280" loading="lazy" />
-            <div><p class="home-eyebrow">VENDÉ CON NOSOTROS</p><h3>Tu usado.<br>Un nuevo comienzo.</h3><p>Contanos sobre tu vehículo y conversemos cómo podemos ayudarte a venderlo.</p><a class="home-button home-button--light" href="./consignacion.html">Quiero vender mi auto <span aria-hidden="true">↗</span></a></div>
+            <div><p class="home-eyebrow">Consignación</p><h3>Vendé tu usado<br>con nuestro equipo</h3><p>Te ayudamos a evaluar la propuesta de venta.</p><a class="home-button home-button--light" href="./consignacion.html#consulta">Enviar datos del vehículo <span aria-hidden="true">↗</span></a></div>
           </article>
           <article class="home-finance-panel">
-            <p class="home-eyebrow">FINANCIACIÓN</p><h3>Acercate a<br>lo que querés.</h3><p>Conocé las alternativas de financiación y consultá las opciones para la unidad que te interesa.</p>
+            <p class="home-eyebrow">Financiación</p><h3>Comprá en cuotas</h3><p>Consultá qué planes aplican al vehículo que te interesa.</p>
             <div class="home-bank-logos" aria-label="Opciones de financiación"><img src="./imagenes/bna.png" alt="BNA +Autos" loading="lazy" /><img src="./imagenes/santander.png?v=20261018-financing-update" alt="Santander" loading="lazy" /><img src="./imagenes/BBVA.png?v=20261018-financing-update" alt="BBVA" loading="lazy" /><img src="./imagenes/prendo.png" alt="Prendo" loading="lazy" /></div>
-            <a class="home-text-link" href="./financiacion.html">Conocé las alternativas <span aria-hidden="true">↗</span></a><small>Sujeto a evaluación y condiciones de cada entidad. También contamos con financiación propia.</small>
+            <a class="home-text-link" href="./financiacion.html">Ver opciones y requisitos <span aria-hidden="true">↗</span></a><small>Sujeto a evaluación y condiciones de cada entidad. También contamos con financiación propia.</small>
           </article>
         </div>
-        <div class="home-service-links"><a href="./scouting.html"><span>¿Buscás algo en particular?</span><strong>Lo buscamos con vos <span aria-hidden="true">↗</span></strong></a><a href="./peritaje.html"><span>Antes de decidir</span><strong>Consultá por un peritaje <span aria-hidden="true">↗</span></strong></a><a href="./seguros.html"><span>Para lo que viene</span><strong>Encontrá tu seguro <span aria-hidden="true">↗</span></strong></a></div>
+        <div class="home-service-links"><a href="./scouting.html"><span>¿No está en stock?</span><strong>Pedí una búsqueda personalizada <span aria-hidden="true">↗</span></strong></a><a href="./peritaje.html"><span>Antes de decidir</span><strong>Solicitá un peritaje <span aria-hidden="true">↗</span></strong></a><a href="./seguros.html"><span>Protegé tu vehículo</span><strong>Consultá por un seguro <span aria-hidden="true">↗</span></strong></a></div>
       </div>
     </section>
 
     <section class="home-about container" aria-labelledby="homeAboutTitle" data-home-reveal>
       <div class="home-about-image"><img src="./imagenes/servicios/seguros-stock.webp" alt="Toyota Hilux en el salón de RG Cars TDF, con el logo de la agencia al fondo" width="675" height="1200" loading="lazy" /><span>RG CARS TDF / RÍO GRANDE</span></div>
-      <div class="home-about-copy"><p class="home-eyebrow">CERCA, EN CADA PASO</p><h2 id="homeAboutTitle">De Río Grande.<br>Para acompañarte.</h2><p>Detrás de cada vehículo hay un proyecto. En RG Cars te recibimos, escuchamos lo que necesitás y te ayudamos a evaluar tu próximo paso.</p>
-        <ol class="home-steps"><li><span aria-hidden="true">01</span><div><h3>Encontrá tu unidad</h3><p>Explorá el stock o contanos qué estás buscando.</p></div></li><li><span aria-hidden="true">02</span><div><h3>Conocela de cerca</h3><p>Coordiná una visita y conversá con nuestro equipo.</p></div></li><li><span aria-hidden="true">03</span><div><h3>Elegí cómo avanzar</h3><p>Revisamos juntos las opciones para tu operación.</p></div></li></ol>
-        <a class="home-text-link" href="https://wa.me/5492964588267?text=Hola%2C%20quiero%20coordinar%20una%20visita%20a%20RG%20Cars." target="_blank" rel="noopener noreferrer">Hablemos de tu próximo auto <span aria-hidden="true">↗</span></a>
+      <div class="home-about-copy"><h2 id="homeAboutTitle">De Río Grande.<br>Para acompañarte.</h2>
+        <ol class="home-steps"><li><span aria-hidden="true">01</span><div><h3>Contanos qué necesitás</h3><p>Tené en cuenta el uso que le vas a dar y tu presupuesto.</p></div></li><li><span aria-hidden="true">02</span><div><h3>Revisá los detalles</h3><p>Consultá por el estado y el equipamiento del vehículo.</p></div></li><li><span aria-hidden="true">03</span><div><h3>Definí la operación</h3><p>Revisamos juntos las formas de pago y las condiciones.</p></div></li></ol>
       </div>
     </section>
 
     <section class="sold-vehicles-section" id="soldVehiclesSection" aria-labelledby="soldVehiclesTitle" hidden>
       <div class="container sold-vehicles-container">
         <div class="sold-vehicles-header">
-          <span class="mini-kicker">Historias que siguen</span>
-          <h2 id="soldVehiclesTitle">Ya tienen dueño</h2>
-          <p>Unidades que ya encontraron su próximo camino.</p>
+          <h2 id="soldVehiclesTitle">Vehículos vendidos</h2>
         </div>
 
         <div class="sold-vehicles-carousel-shell">
@@ -249,7 +246,7 @@
 
     <section class="home-location" id="contacto" aria-labelledby="homeLocationTitle" data-home-reveal>
       <div class="container home-location-grid">
-        <div class="home-location-copy"><p class="home-eyebrow">ESTAMOS ACÁ</p><h2 id="homeLocationTitle">Vení a<br>conocernos.</h2><address><strong>Sarmiento 2760</strong><span>Río Grande, Tierra del Fuego.</span></address><p>Conocé las unidades y conversemos sobre lo que estás buscando. Escribinos para coordinar tu visita.</p>
+        <div class="home-location-copy"><h2 id="homeLocationTitle">Visitá nuestro salón</h2><address><strong>Sarmiento 2760</strong><span>Río Grande, Tierra del Fuego.</span></address><p>Podés ver las unidades en persona y resolver tus dudas con el equipo.</p>
           <div class="home-location-actions"><a class="home-button home-button--primary" href="https://www.google.com/maps/dir/?api=1&amp;destination=Sarmiento%202760%2C%20R%C3%ADo%20Grande%2C%20Tierra%20del%20Fuego%2C%20Argentina" target="_blank" rel="noopener noreferrer">Cómo llegar <span aria-hidden="true">↗</span></a><a class="home-text-link" href="https://wa.me/5492964588267?text=Hola%2C%20quiero%20coordinar%20una%20visita%20a%20RG%20Cars." target="_blank" rel="noopener noreferrer">Coordinar visita <span aria-hidden="true">↗</span></a></div>
           <a class="home-location-phone" href="https://wa.me/5492964588267" target="_blank" rel="noopener noreferrer">WhatsApp · 2964-588267</a>
         </div>
@@ -261,9 +258,8 @@
   <footer class="site-footer kavak-footer" id="siteFooter">
     <section class="container home-footer-recruitment" id="trabaja-con-nosotros" data-footer-recruitment aria-labelledby="footerRecruitmentTitle">
       <div>
-        <p class="home-footer-recruitment__eyebrow">Trabajá con nosotros</p>
         <h2 id="footerRecruitmentTitle">Buscamos vendedor/a</h2>
-        <p class="home-footer-recruitment__copy">Sumate al equipo de RG Cars. Conocé los requisitos y envianos tu CV.</p>
+        <p class="home-footer-recruitment__copy">Conocé los requisitos y envianos tu CV.</p>
       </div>
       <a class="home-button home-button--primary home-footer-recruitment__button" href="./postulacion-vendedor.html">Quiero postularme <span aria-hidden="true">↗</span></a>
     </section>
@@ -277,7 +273,6 @@
         <div class="footer-column">
           <h3>Comprar</h3>
           <a href="#explorar-stock">Explorar stock</a>
-          <a href="#stock">Catálogo</a>
         </div>
         <div class="footer-column">
           <h3>Servicios</h3>
@@ -300,8 +295,6 @@
       <p>Copyright © 2026 RG Cars TDF. Todos los derechos reservados.</p>
       <div class="footer-bottom-links">
         <a href="./index.html">Inicio</a>
-        <a href="./consignacion.html">Vendé tu auto</a>
-        <a href="./scouting.html">Búsqueda personalizada</a>
       </div>
     </div>
   </footer>
