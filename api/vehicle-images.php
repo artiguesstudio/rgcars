@@ -326,16 +326,37 @@ function deleteImage(string $inputPath): void
 
 function detectMimeType(string $path): string
 {
+    $mime = '';
     if (class_exists('finfo')) {
-        $finfo = new finfo(FILEINFO_MIME_TYPE);
-        return strtolower((string) $finfo->file($path));
+        try {
+            $finfo = @new finfo(FILEINFO_MIME_TYPE);
+            $mime = strtolower((string) @$finfo->file($path));
+        } catch (Throwable $error) {
+            // Continue with the image headers if Fileinfo cannot load its database.
+        }
+    } elseif (function_exists('mime_content_type')) {
+        $mime = strtolower((string) @mime_content_type($path));
     }
 
-    if (function_exists('mime_content_type')) {
-        return strtolower((string) mime_content_type($path));
+    if (!in_array($mime, ['', 'application/octet-stream', 'binary/octet-stream', 'image/jpg', 'image/pjpeg'], true)) {
+        return $mime;
     }
 
-    return '';
+    // The built-in parser works even without Fileinfo or GD. Require both
+    // plausible image dimensions and the signature of an allowed format.
+    $header = @file_get_contents($path, false, null, 0, 12);
+    $image = @getimagesize($path);
+    if (!is_string($header) || !$image || $image[0] < 1 || $image[1] < 1) {
+        return $mime;
+    }
+
+    return match ($image[2]) {
+        IMAGETYPE_JPEG => str_starts_with($header, "\xFF\xD8\xFF") ? 'image/jpeg' : $mime,
+        IMAGETYPE_PNG => str_starts_with($header, "\x89PNG\r\n\x1A\n") ? 'image/png' : $mime,
+        IMAGETYPE_WEBP => str_starts_with($header, 'RIFF') && substr($header, 8, 4) === 'WEBP' ? 'image/webp' : $mime,
+        IMAGETYPE_GIF => in_array(substr($header, 0, 6), ['GIF87a', 'GIF89a'], true) ? 'image/gif' : $mime,
+        default => $mime,
+    };
 }
 
 function storageRoot(): string

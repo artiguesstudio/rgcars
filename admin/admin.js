@@ -204,7 +204,7 @@ function showMsg(message, ok = true) {
   const msg = $('msg');
   if (!msg) return;
   msg.textContent = message || '';
-  msg.classList.toggle('is-ok', !!ok);
+  msg.classList.toggle('is-success', !!ok);
   msg.classList.toggle('is-error', !ok);
 }
 
@@ -212,7 +212,7 @@ function hideMsg() {
   const msg = $('msg');
   if (!msg) return;
   msg.textContent = '';
-  msg.classList.remove('is-ok', 'is-error');
+  msg.classList.remove('is-success', 'is-error');
 }
 
 function setView(view) {
@@ -3122,30 +3122,69 @@ function prepareVehiclePhoto(photo, file) {
   photo.previewUrl = URL.createObjectURL(file);
 }
 
+async function detectVehiclePhotoType(file) {
+  const bytes = new Uint8Array(await file.slice(0, 128).arrayBuffer());
+  const header = String.fromCharCode(...bytes);
+  if (header.startsWith('\xff\xd8\xff')) return 'image/jpeg';
+  if (header.startsWith('\x89PNG\r\n\x1a\n')) return 'image/png';
+  if (header.startsWith('GIF87a') || header.startsWith('GIF89a')) return 'image/gif';
+  if (header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP') return 'image/webp';
+
+  if (header.slice(4, 8) !== 'ftyp' || bytes.length < 16) return '';
+  const boxSize = new DataView(bytes.buffer).getUint32(0);
+  const firstBrand = boxSize === 1 ? 16 : 8;
+  const end = boxSize > 1 ? Math.min(boxSize, header.length) : header.length;
+  const brands = [header.slice(firstBrand, firstBrand + 4)];
+  for (let offset = firstBrand + 8; offset + 4 <= end; offset += 4) {
+    brands.push(header.slice(offset, offset + 4));
+  }
+  if (brands.includes('avif') || brands.includes('avis')) return 'image/avif';
+  if (brands.some((brand) => /^(hei[xcms]|hev[cxms]|mif1|msf1)$/.test(brand))) return 'image/heic';
+  return '';
+}
+
+function convertVehiclePhotoToJpeg(photo, file) {
+  const conversion = heicPhotoPreparation.then(async () => {
+    if (!state.pendingVehiclePhotos.includes(photo)) return null;
+    const { heicTo } = await import('./vendor/heic-to-1.6.7.js');
+    const jpeg = await heicTo({ blob: file, type: 'image/jpeg', quality: 0.9 });
+    if (jpeg.type !== 'image/jpeg') throw new Error('No se obtuvo un JPEG.');
+    return new File([jpeg], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: jpeg.type });
+  });
+  heicPhotoPreparation = conversion.catch(() => null);
+  return conversion;
+}
+
+async function preparePendingVehiclePhoto(photo, file) {
+  const heicHint = /\.(heic|heif)$/i.test(file.name) || /^image\/hei[cf](?:-sequence)?$/i.test(file.type);
+  let type;
+  try {
+    type = await detectVehiclePhotoType(file);
+    if (!state.pendingVehiclePhotos.includes(photo)) return;
+    let uploadFile = file;
+    if (type === 'image/heic' || (!type && heicHint)) {
+      uploadFile = await convertVehiclePhotoToJpeg(photo, file);
+    } else if (!type) {
+      throw new Error('Formato de imagen desconocido.');
+    } else if (file.type !== type) {
+      const name = type === 'image/jpeg' ? file.name.replace(/\.[^.]+$/, '') + '.jpg' : file.name;
+      uploadFile = new File([file], name, { type, lastModified: file.lastModified });
+    }
+    if (uploadFile && state.pendingVehiclePhotos.includes(photo)) prepareVehiclePhoto(photo, uploadFile);
+  } catch (error) {
+    photo.error = type === 'image/heic' || (!type && heicHint)
+      ? 'No se pudo abrir la imagen HEIC/HEIF.'
+      : 'No se pudo abrir la imagen. Elegí un archivo JPEG, HEIC, PNG, WebP, GIF o AVIF.';
+  }
+  const card = $('photoList')?.querySelector('[data-pending-photo="' + photo.key + '"]');
+  if (card) card.firstElementChild.outerHTML = pendingPhotoPreview(photo);
+}
+
 function queueVehiclePhotos(files) {
   resetPendingVehiclePhotos();
   state.pendingVehiclePhotos = files.map((file) => {
     const photo = { key: String(++nextPendingPhotoId), name: file.name };
-    if (!/\.(heic|heif)$/i.test(file.name) && !/^image\/hei[cf](?:-sequence)?$/i.test(file.type)) {
-      prepareVehiclePhoto(photo, file);
-      return photo;
-    }
-
-    heicPhotoPreparation = heicPhotoPreparation.then(async () => {
-      if (!state.pendingVehiclePhotos.includes(photo)) return;
-      try {
-        const { heicTo } = await import('./vendor/heic-to-1.6.7.js');
-        const jpeg = await heicTo({ blob: file, type: 'image/jpeg', quality: 0.9 });
-        if (jpeg.type !== 'image/jpeg') throw new Error('No se obtuvo un JPEG.');
-        if (!state.pendingVehiclePhotos.includes(photo)) return;
-        prepareVehiclePhoto(photo, new File([jpeg], `${file.name.replace(/\.[^.]+$/, '')}.jpg`, { type: jpeg.type }));
-      } catch (error) {
-        photo.error = 'No se pudo abrir la imagen HEIC/HEIF.';
-      }
-      const card = $('photoList')?.querySelector(`[data-pending-photo="${photo.key}"]`);
-      if (card) card.firstElementChild.outerHTML = pendingPhotoPreview(photo);
-    });
-    photo.ready = heicPhotoPreparation;
+    photo.ready = preparePendingVehiclePhoto(photo, file);
     return photo;
   });
   if (state.pendingVehiclePhotos.length) state.selectedVehiclePhoto = '';
@@ -3768,6 +3807,7 @@ async function saveVehicle(triggerButton = $('save')) {
   saveControls.forEach((control) => { control.disabled = true; });
   if (saveButton) saveButton.textContent = 'Guardando…';
   updateSelectedPhotoActions();
+  let createdPhotoDraft = false;
 
   try {
     await Promise.all(photos.map((photo) => photo.ready));
@@ -3777,21 +3817,17 @@ async function saveVehicle(triggerButton = $('save')) {
     let savedId = id;
     let compatibility = {};
     if (!id) {
+      const { published_at, sold_at, ...draftFields } = payload;
+      const initialPayload = photos.length ? { ...draftFields, status: 'hidden' } : payload;
       const response = await writeVehicleWithSchemaFallback(
-        payload,
+        initialPayload,
         (insertPayload) => sb.from('vehicles').insert(insertPayload).select('id').single()
       );
       if (response.error) throw response.error;
       compatibility = response.compatibility;
       savedId = response.data.id;
       $('id').value = savedId;
-    } else {
-      const response = await writeVehicleWithSchemaFallback(
-        payload,
-        (updatePayload) => sb.from('vehicles').update(updatePayload).eq('id', id)
-      );
-      if (response.error) throw response.error;
-      compatibility = response.compatibility;
+      createdPhotoDraft = photos.length > 0;
     }
 
     if (photos.length) {
@@ -3799,11 +3835,26 @@ async function saveVehicle(triggerButton = $('save')) {
       const currentVehicle = await getVehicleById(savedId);
       const existingImages = (Array.isArray(currentVehicle.images) ? currentVehicle.images : [])
         .filter((url) => !newUrls.includes(url));
-      const mergedImages = [...existingImages, ...newUrls];
-      const { error } = await sb.from('vehicles').update({ images: mergedImages }).eq('id', savedId);
-      if (error) throw error;
+      payload.images = [...existingImages, ...newUrls];
+    }
+
+    if (id || photos.length) {
+      const response = await writeVehicleWithSchemaFallback(
+        payload,
+        (updatePayload) => sb.from('vehicles').update(updatePayload).eq('id', savedId)
+      );
+      if (response.error) throw response.error;
+      createdPhotoDraft = false;
+      compatibility = {
+        lifecycle: compatibility.lifecycle || response.compatibility.lifecycle,
+        minimumDownPayment: compatibility.minimumDownPayment || response.compatibility.minimumDownPayment,
+        plate: compatibility.plate || response.compatibility.plate,
+      };
+    }
+
+    if (photos.length) {
       resetPendingVehiclePhotos();
-      renderPhotoList({ id: savedId, images: mergedImages });
+      renderPhotoList({ id: savedId, images: payload.images });
     }
 
     lastSavedVehicle = await getVehicleById(savedId);
@@ -3819,7 +3870,8 @@ async function saveVehicle(triggerButton = $('save')) {
     if (message.toLowerCase().includes('column') && (message.includes('engine') || message.includes('featured_equipment') || message.includes('fuel_type'))) {
       showMsg('Faltan las nuevas columnas de ficha técnica en la tabla vehicles. Ejecutá primero la migración SQL y luego volvé a guardar.', false);
     } else {
-      showMsg(error.message || 'No se pudo guardar.', false);
+      const draftMessage = createdPhotoDraft ? ' La unidad quedó oculta. Corregí la carga y volvé a guardar.' : '';
+      showMsg((message || 'No se pudo guardar.') + draftMessage, false);
     }
   } finally {
     state.vehicleSaving = false;
