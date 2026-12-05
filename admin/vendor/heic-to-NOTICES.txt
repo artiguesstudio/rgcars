@@ -1,0 +1,27 @@
+The vehicle photo uploader uses heic-to to decode HEIC/HEIF images.
+
+heic-to 1.6.7 by Hopper Gee is distributed under the GNU Lesser General
+Public License, version 3 or later. See heic-to-LICENSE.txt and GPL-3.0.txt.
+The separately loaded heic-to-1.6.7.js is the unmodified
+dist/csp/heic-to.min.js file from the published package.
+
+Published package, including the original JavaScript sources and build scripts:
+https://registry.npmjs.org/heic-to/-/heic-to-1.6.7.tgz
+Source revision and decoder build instructions:
+https://github.com/hoppergee/heic-to/tree/78345a3fcdb4a1d70d513fce2646aeff0127f7ba
+https://github.com/hoppergee/heic-to/blob/78345a3fcdb4a1d70d513fce2646aeff0127f7ba/README.md#how-to-build-libheifjs-from-libheif-on-mac
+
+The bundle includes libheif 1.23.7 and libde265 1.0.16, distributed under the
+GNU Lesser General Public License. Emscripten provides the decoder runtime.
+Their original licenses are included in heic-to-decoder-LICENSES.txt.
+
+libheif 1.23.7 source and Emscripten build script:
+https://github.com/strukturag/libheif/archive/refs/tags/v1.23.7.tar.gz
+https://github.com/strukturag/libheif/blob/v1.23.7/build-emscripten.sh
+libde265 1.0.16 source:
+https://github.com/strukturag/libde265/releases/download/v1.0.16/libde265-1.0.16.tar.gz
+Emscripten source:
+https://github.com/emscripten-core/emscripten
+
+To use a modified decoder, build the replacement from the sources above and
+serve it at the same URL as heic-to-1.6.7.js with the same heicTo export.

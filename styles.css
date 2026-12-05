@@ -770,9 +770,11 @@ button { cursor: pointer; }
 
 .photo-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
   gap: 12px;
 }
+
+.photo-list > .empty-inline { grid-column: 1 / -1; }
 
 .photo-item {
   overflow: hidden;
@@ -781,7 +783,11 @@ button { cursor: pointer; }
   border: 1px solid var(--line);
 }
 
-.photo-item img { aspect-ratio: 4 / 3; }
+.photo-item img {
+  display: block;
+  height: auto;
+  aspect-ratio: 4 / 3;
+}
 .photo-item .btn { width: calc(100% - 20px); margin: 10px; }
 
 .form-message {
@@ -2786,12 +2792,6 @@ body.feedback-modal-open {
   color: var(--muted);
 }
 
-.selected-files-preview {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .finance-entity-grid {
   display: grid;
   gap: 20px;
@@ -3202,6 +3202,8 @@ body.feedback-modal-open {
   margin: 0 0 12px;
 }
 
+#photoFormats a { text-decoration: underline; }
+
 .photo-item {
   position: relative;
   cursor: grab;
@@ -3263,6 +3265,35 @@ body.feedback-modal-open {
   margin: 0;
 }
 
+.photo-item__footer.photo-item__footer--pending {
+  flex-direction: row;
+  align-items: center;
+}
+
+.photo-item__caption {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.photo-item__caption .photo-item__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.photo-item__placeholder {
+  display: grid;
+  aspect-ratio: 4 / 3;
+  place-items: center;
+  padding: 10px;
+  color: var(--muted);
+  font-size: .85rem;
+  text-align: center;
+}
+
 .lead-admin-grid--triple {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -3312,9 +3343,20 @@ body.feedback-modal-open {
     grid-template-columns: 1fr;
   }
 
+  .photo-list {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 120px), 1fr));
+  }
+
   .photo-item__footer {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .photo-item__footer.photo-item__footer--pending .photo-item__drag-handle {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    background: var(--panel-soft);
   }
 
   .admin-summary-item__aside {

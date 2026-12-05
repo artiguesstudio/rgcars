@@ -44,8 +44,12 @@ const state = {
   crmStageMissing: false,
   assignees: [],
   vehicleMaintenance: {},
+  photoVehicle: null,
+  pendingVehiclePhotos: [],
+  selectedPendingPhoto: '',
   selectedVehiclePhoto: '',
-  draggedVehiclePhoto: '',
+  draggedVehiclePhoto: null,
+  vehicleSaving: false,
   photoReorderSaving: false,
   vehicleAlerts: [],
   vehicleAlertsMissing: false,
@@ -63,6 +67,9 @@ const state = {
 let supportsPlate = true;
 let supportsVehicleLifecycle = true;
 let lastSavedVehicle = null;
+let nextPendingPhotoId = 0;
+let heicPhotoPreparation = Promise.resolve();
+const MAX_VEHICLE_PHOTO_BYTES = 15 * 1024 * 1024;
 const SIDEBAR_COLLAPSED_KEY = 'rg-admin-sidebar-collapsed';
 
 function vehicleFinancingAvailable(vehicle) {
@@ -3053,7 +3060,7 @@ function fillForm(vehicle) {
   if ($('finance_entities')) $('finance_entities').value = window.RGShared.arrayFromUnknown(vehicle.finance_entities).join(', ');
   if ($('finance_note')) $('finance_note').value = vehicle.finance_note || '';
   if ($('stock_alert_days')) $('stock_alert_days').value = vehicle.stock_alert_days ?? '';
-  if ($('photos')) $('photos').value = '';
+  resetPendingVehiclePhotos();
   state.selectedVehiclePhoto = '';
   renderPhotoList(vehicle);
   renderPostSaveActions(vehicle, false);
@@ -3075,9 +3082,9 @@ function clearForm() {
   if ($('insurance_available')) $('insurance_available').value = 'true';
   if ($('financing_enabled')) $('financing_enabled').value = 'true';
   if ($('private_financing_enabled')) $('private_financing_enabled').value = 'true';
-  if ($('photos')) $('photos').value = '';
+  resetPendingVehiclePhotos();
   state.selectedVehiclePhoto = '';
-  if ($('photoList')) $('photoList').innerHTML = '<div class="empty-inline">Las fotos cargadas aparecerán acá.</div>';
+  renderPhotoList(null);
   if ($('postSaveActions')) $('postSaveActions').hidden = true;
   if ($('vehicleMaintenanceList')) $('vehicleMaintenanceList').innerHTML = '<div class="empty-state compact-empty"><strong>Sin vehículo seleccionado.</strong><span>Primero guardá o editá una unidad existente.</span></div>';
   if ($('vehicleMaintenanceMeta')) $('vehicleMaintenanceMeta').textContent = 'Guardá el vehículo primero para habilitar historial, ficha imprimible y monitoreo.';
@@ -3094,73 +3101,120 @@ function clearForm() {
   resetVehicleFoldState({ advanced: false });
 }
 
-function renderSelectedFilesPreview(files) {
-  const wrap = $('photoList');
-  if (!wrap) return;
-  const vehicleId = currentVehicleId();
-  const currentVehicle = vehicleId ? (state.vehicles.find((item) => String(item.id) === String(vehicleId)) || lastSavedVehicle || { id: vehicleId, images: [] }) : null;
-
-  if (!files?.length) {
-    if (currentVehicle) return renderPhotoList(currentVehicle);
-    wrap.innerHTML = '<div class="empty-inline">Las fotos cargadas aparecerán acá.</div>';
-    return;
+function resetPendingVehiclePhotos() {
+  for (const photo of state.pendingVehiclePhotos) {
+    if (photo.previewUrl) URL.revokeObjectURL(photo.previewUrl);
   }
-
-  const tags = `
-    <div class="selected-files-preview">
-      <strong>Listas para subir:</strong>
-      ${Array.from(files).map((file) => `<span class="inline-tag">${escape(file.name)}</span>`).join('')}
-    </div>
-  `;
-
-  if (currentVehicle) {
-    renderPhotoList(currentVehicle);
-    wrap.innerHTML = tags + wrap.innerHTML;
-    return;
-  }
-
-  wrap.innerHTML = tags;
+  state.pendingVehiclePhotos = [];
+  state.selectedPendingPhoto = '';
+  if ($('photos')) $('photos').value = '';
 }
 
-function updateSelectedPhotoActions(vehicle = null) {
-  const images = Array.isArray(vehicle?.images) ? vehicle.images : [];
-  const selected = state.selectedVehiclePhoto || '';
-  const index = images.findIndex((item) => item === selected);
+function prepareVehiclePhoto(photo, file) {
+  if (!file.size || file.size > MAX_VEHICLE_PHOTO_BYTES) {
+    photo.error = 'La imagen debe pesar entre 1 byte y 15 MB.';
+    return;
+  }
+  photo.uploadFile = file;
+  photo.previewUrl = URL.createObjectURL(file);
+}
+
+function queueVehiclePhotos(files) {
+  resetPendingVehiclePhotos();
+  state.pendingVehiclePhotos = files.map((file) => {
+    const photo = { key: String(++nextPendingPhotoId), name: file.name };
+    if (!/\.(heic|heif)$/i.test(file.name) && !/^image\/hei[cf](?:-sequence)?$/i.test(file.type)) {
+      prepareVehiclePhoto(photo, file);
+      return photo;
+    }
+
+    heicPhotoPreparation = heicPhotoPreparation.then(async () => {
+      if (!state.pendingVehiclePhotos.includes(photo)) return;
+      try {
+        const { heicTo } = await import('./vendor/heic-to-1.6.7.js');
+        const jpeg = await heicTo({ blob: file, type: 'image/jpeg', quality: 0.9 });
+        if (jpeg.type !== 'image/jpeg') throw new Error('No se obtuvo un JPEG.');
+        if (!state.pendingVehiclePhotos.includes(photo)) return;
+        prepareVehiclePhoto(photo, new File([jpeg], `${file.name.replace(/\.[^.]+$/, '')}.jpg`, { type: jpeg.type }));
+      } catch (error) {
+        photo.error = 'No se pudo abrir la imagen HEIC/HEIF.';
+      }
+      const card = $('photoList')?.querySelector(`[data-pending-photo="${photo.key}"]`);
+      if (card) card.firstElementChild.outerHTML = pendingPhotoPreview(photo);
+    });
+    photo.ready = heicPhotoPreparation;
+    return photo;
+  });
+  if (state.pendingVehiclePhotos.length) state.selectedVehiclePhoto = '';
+  state.selectedPendingPhoto = state.pendingVehiclePhotos[0]?.key || '';
+  renderPhotoList();
+}
+
+function pendingPhotoPreview(photo) {
+  if (photo.previewUrl) return `<img src="${photo.previewUrl}" alt="" draggable="false" />`;
+  return `<div class="photo-item__placeholder" role="status">${photo.error || 'Preparando miniatura…'}</div>`;
+}
+
+function updateSelectedPhotoActions() {
+  const images = state.photoVehicle?.images || [];
+  const pending = state.selectedPendingPhoto;
+  const index = pending
+    ? state.pendingVehiclePhotos.findIndex((photo) => photo.key === pending)
+    : images.indexOf(state.selectedVehiclePhoto);
+  const length = pending ? state.pendingVehiclePhotos.length : images.length;
+  const busy = state.vehicleSaving || state.photoReorderSaving;
   const moveLeft = $('photoMoveLeft');
   const moveRight = $('photoMoveRight');
   const del = $('photoDeleteSelected');
-  if (moveLeft) moveLeft.disabled = index <= 0;
-  if (moveRight) moveRight.disabled = index === -1 || index >= images.length - 1;
-  if (del) del.disabled = index === -1;
+  if (moveLeft) moveLeft.disabled = busy || index <= 0;
+  if (moveRight) moveRight.disabled = busy || index === -1 || index >= length - 1;
+  if (del) del.disabled = busy || index === -1;
+  $('photoList')?.querySelectorAll('[data-delphoto]').forEach((button) => { button.disabled = busy; });
 }
 
-function renderPhotoList(vehicle) {
+function renderPhotoList(vehicle = state.photoVehicle) {
   const wrap = $('photoList');
   if (!wrap) return;
   const images = Array.isArray(vehicle?.images) ? vehicle.images : [];
-  if (!images.length) {
-    state.selectedVehiclePhoto = '';
-    wrap.innerHTML = '<div class="empty-inline">Sin fotos cargadas.</div>';
-    updateSelectedPhotoActions(vehicle);
-    return;
+  state.photoVehicle = vehicle ? { id: vehicle.id, images } : null;
+  if (!state.selectedPendingPhoto && !images.includes(state.selectedVehiclePhoto)) {
+    state.selectedVehiclePhoto = images[0] || '';
   }
-  if (!images.includes(state.selectedVehiclePhoto)) state.selectedVehiclePhoto = images[0] || '';
 
-  wrap.innerHTML = images.map((url, index) => {
-    const selected = url === state.selectedVehiclePhoto;
+  const savedCards = images.map((url, index) => {
+    const selected = !state.selectedPendingPhoto && url === state.selectedVehiclePhoto;
     const positionLabel = index === 0 ? 'Principal' : `Foto ${index + 1}`;
     return `
-      <div class="photo-item ${selected ? 'is-selected' : ''}" data-photo-select="${escape(url)}" data-photo-index="${index}" draggable="true" tabindex="0" role="button" aria-pressed="${selected ? 'true' : 'false'}" aria-describedby="photoReorderHelp">
-        <img src="${url}" alt="Foto ${index + 1} del vehículo" loading="lazy" />
+      <div class="photo-item ${selected ? 'is-selected' : ''}" data-photo-select="${escape(url)}" draggable="true" tabindex="0" role="button" aria-pressed="${selected}" aria-describedby="photoReorderHelp">
+        <img src="${escape(url)}" alt="Foto ${index + 1} del vehículo" loading="lazy" draggable="false" />
         <div class="photo-item__footer">
-          <span>${positionLabel}${selected ? ' · seleccionada' : ''}</span>
+          <span>${positionLabel}</span>
           <span class="photo-item__drag-handle" aria-hidden="true" title="Arrastrar para reordenar">⠿</span>
-          <button class="btn btn-danger" type="button" data-delphoto="${vehicle.id}" data-url="${url}">Eliminar</button>
+          <button class="btn btn-danger" type="button" data-delphoto="${escape(vehicle.id)}" data-url="${escape(url)}">Eliminar</button>
         </div>
       </div>
     `;
   }).join('');
-  updateSelectedPhotoActions(vehicle);
+
+  const pendingCards = state.pendingVehiclePhotos.map((photo, index) => {
+    const selected = photo.key === state.selectedPendingPhoto;
+    const position = images.length + index;
+    return `
+      <div class="photo-item ${selected ? 'is-selected' : ''}" data-pending-photo="${photo.key}" draggable="true" tabindex="0" role="button" aria-pressed="${selected}" aria-describedby="photoReorderHelp">
+        ${pendingPhotoPreview(photo)}
+        <div class="photo-item__footer photo-item__footer--pending">
+          <div class="photo-item__caption">
+            <span>${position === 0 ? 'Principal' : `Foto ${position + 1}`}</span>
+            <span class="photo-item__name" title="${escape(photo.name)}">${escape(photo.name)}</span>
+          </div>
+          <span class="photo-item__drag-handle" aria-hidden="true" title="Arrastrar para reordenar">⠿</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  wrap.innerHTML = savedCards + pendingCards || `<div class="empty-inline">${vehicle ? 'Sin fotos cargadas.' : 'Las fotos cargadas aparecerán acá.'}</div>`;
+  updateSelectedPhotoActions();
 }
 
 function clearPhotoDropIndicators() {
@@ -3177,98 +3231,156 @@ function photoDropPosition(item, event) {
   return event.clientX >= bounds.left + (bounds.width / 2) ? 'after' : 'before';
 }
 
+function movePhotoInList(items, from, to, position) {
+  const [item] = items.splice(from, 1);
+  const target = to - Number(from < to) + Number(position === 'after');
+  items.splice(target, 0, item);
+}
+
 async function reorderPhoto(vehicleId, draggedUrl, targetUrl, position = 'before') {
-  if (!vehicleId || !draggedUrl || !targetUrl || draggedUrl === targetUrl || state.photoReorderSaving) return;
+  if (!vehicleId || !draggedUrl || !targetUrl || draggedUrl === targetUrl || state.photoReorderSaving || state.vehicleSaving) return;
   state.photoReorderSaving = true;
+  updateSelectedPhotoActions();
   try {
     const { data, error } = await sb.from('vehicles').select('images').eq('id', vehicleId).single();
     if (error) throw error;
     const images = Array.isArray(data?.images) ? [...data.images] : [];
-    const draggedIndex = images.findIndex((item) => item === draggedUrl);
-    if (draggedIndex === -1 || !images.includes(targetUrl)) return;
-
-    const [draggedImage] = images.splice(draggedIndex, 1);
-    const targetIndex = images.findIndex((item) => item === targetUrl);
-    const insertionIndex = targetIndex + (position === 'after' ? 1 : 0);
-    images.splice(insertionIndex, 0, draggedImage);
+    const draggedIndex = images.indexOf(draggedUrl);
+    const targetIndex = images.indexOf(targetUrl);
+    if (draggedIndex === -1 || targetIndex === -1) return;
+    movePhotoInList(images, draggedIndex, targetIndex, position);
 
     const { error: updateError } = await sb.from('vehicles').update({ images }).eq('id', vehicleId);
     if (updateError) throw updateError;
-    state.selectedVehiclePhoto = draggedUrl;
+    if (currentVehicleId() === vehicleId) renderPhotoList({ id: vehicleId, images });
     showMsg('Orden de fotos actualizado.', true);
-    renderPhotoList({ id: vehicleId, images });
     await loadRows();
   } catch (error) {
     console.error(error);
     showMsg(error.message || 'No se pudo actualizar el orden de las fotos.', false);
     const currentVehicle = vehicleId ? await getVehicleById(vehicleId).catch(() => null) : null;
-    if (currentVehicle) renderPhotoList(currentVehicle);
+    if (currentVehicle && currentVehicleId() === vehicleId) renderPhotoList(currentVehicle);
   } finally {
     state.photoReorderSaving = false;
-    state.draggedVehiclePhoto = '';
+    state.draggedVehiclePhoto = null;
     clearPhotoDropIndicators();
+    updateSelectedPhotoActions();
   }
+}
+
+function selectVehiclePhoto(card) {
+  state.selectedPendingPhoto = card.dataset.pendingPhoto || '';
+  state.selectedVehiclePhoto = card.dataset.photoSelect || '';
+  $('photoList').querySelectorAll('.photo-item').forEach((item) => {
+    item.classList.toggle('is-selected', item === card);
+    item.setAttribute('aria-pressed', String(item === card));
+  });
+  updateSelectedPhotoActions();
 }
 
 function bindPhotoDragAndDrop() {
   const wrap = $('photoList');
   if (!wrap) return;
 
+  wrap.addEventListener('click', (event) => {
+    const card = event.target.closest('.photo-item');
+    if (card && !event.target.closest('button') && !state.vehicleSaving) selectVehiclePhoto(card);
+  });
+
+  wrap.addEventListener('keydown', (event) => {
+    if (state.vehicleSaving || !event.target.matches('.photo-item') || !['Enter', ' '].includes(event.key)) return;
+    event.preventDefault();
+    selectVehiclePhoto(event.target);
+  });
+
   wrap.addEventListener('dragstart', (event) => {
-    const item = event.target.closest?.('.photo-item[data-photo-select]');
-    if (!item || event.target.closest?.('button') || state.photoReorderSaving) {
+    const item = event.target.closest('.photo-item');
+    if (!item || event.target.closest('button') || state.vehicleSaving || state.photoReorderSaving) {
       event.preventDefault();
       return;
     }
-    state.draggedVehiclePhoto = item.dataset.photoSelect || '';
-    state.selectedVehiclePhoto = state.draggedVehiclePhoto;
+    const pending = Boolean(item.dataset.pendingPhoto);
+    const key = item.dataset.pendingPhoto || item.dataset.photoSelect;
+    state.draggedVehiclePhoto = { key, pending };
+    selectVehiclePhoto(item);
     wrap.classList.add('is-dragging');
     item.classList.add('is-dragging');
     event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', state.draggedVehiclePhoto);
+    event.dataTransfer.setData('text/plain', key);
   });
 
+  const targetPhoto = (event) => {
+    const drag = state.draggedVehiclePhoto;
+    const item = event.target.closest('.photo-item');
+    if (!drag || !item || state.vehicleSaving) return null;
+    const key = drag.pending ? item.dataset.pendingPhoto : item.dataset.photoSelect;
+    return key && key !== drag.key ? { item, key } : null;
+  };
+
   wrap.addEventListener('dragover', (event) => {
-    const item = event.target.closest?.('.photo-item[data-photo-select]');
-    if (!item || !state.draggedVehiclePhoto || item.dataset.photoSelect === state.draggedVehiclePhoto) return;
+    wrap.querySelectorAll('.is-drop-before, .is-drop-after').forEach((photo) => photo.classList.remove('is-drop-before', 'is-drop-after'));
+    const target = targetPhoto(event);
+    if (!target) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
-    wrap.querySelectorAll('.photo-item').forEach((photo) => photo.classList.remove('is-drop-before', 'is-drop-after'));
-    item.classList.add(photoDropPosition(item, event) === 'after' ? 'is-drop-after' : 'is-drop-before');
+    target.item.classList.add(`is-drop-${photoDropPosition(target.item, event)}`);
   });
 
   wrap.addEventListener('drop', async (event) => {
-    const item = event.target.closest?.('.photo-item[data-photo-select]');
-    if (!item || !state.draggedVehiclePhoto) return clearPhotoDropIndicators();
+    const target = targetPhoto(event);
+    if (!target) return clearPhotoDropIndicators();
     event.preventDefault();
-    const targetUrl = item.dataset.photoSelect || '';
-    const position = photoDropPosition(item, event);
-    await reorderPhoto(currentVehicleId(), state.draggedVehiclePhoto, targetUrl, position);
+    const { key, pending } = state.draggedVehiclePhoto;
+    state.draggedVehiclePhoto = null;
+    const position = photoDropPosition(target.item, event);
+    if (pending) {
+      const photos = state.pendingVehiclePhotos;
+      const from = photos.findIndex((photo) => photo.key === key);
+      const to = photos.findIndex((photo) => photo.key === target.key);
+      if (from !== -1 && to !== -1) {
+        movePhotoInList(photos, from, to, position);
+        renderPhotoList();
+      }
+      clearPhotoDropIndicators();
+      return;
+    }
+    await reorderPhoto(currentVehicleId(), key, target.key, position);
   });
 
   wrap.addEventListener('dragend', () => {
-    state.draggedVehiclePhoto = '';
+    state.draggedVehiclePhoto = null;
     clearPhotoDropIndicators();
   });
 }
 
-async function movePhoto(vehicleId, url, direction = 'right') {
-  const { data, error } = await sb.from('vehicles').select('images').eq('id', vehicleId).single();
-  if (error) return showMsg(error.message, false);
-  const images = Array.isArray(data?.images) ? [...data.images] : [];
-  const index = images.findIndex((item) => item === url);
+function movePendingPhoto(direction) {
+  const photos = state.pendingVehiclePhotos;
+  const from = photos.findIndex((photo) => photo.key === state.selectedPendingPhoto);
+  const to = from + direction;
+  if (from === -1 || to < 0 || to >= photos.length) return;
+  movePhotoInList(photos, from, to, direction < 0 ? 'before' : 'after');
+  renderPhotoList();
+  if ((direction < 0 ? $('photoMoveLeft') : $('photoMoveRight')).disabled) {
+    $('photoList').querySelector('[data-pending-photo].is-selected')?.focus();
+  }
+}
+
+function removePendingPhoto() {
+  const photos = state.pendingVehiclePhotos;
+  const index = photos.findIndex((photo) => photo.key === state.selectedPendingPhoto);
   if (index === -1) return;
-  const target = direction === 'left' ? index - 1 : index + 1;
-  if (target < 0 || target >= images.length) return;
-  const temp = images[target];
-  images[target] = images[index];
-  images[index] = temp;
-  const { error: updateError } = await sb.from('vehicles').update({ images }).eq('id', vehicleId);
-  if (updateError) return showMsg(updateError.message, false);
-  state.selectedVehiclePhoto = url;
-  showMsg('Orden de fotos actualizado.', true);
-  renderPhotoList({ id: vehicleId, images });
-  await loadRows();
+  const [removed] = photos.splice(index, 1);
+  if (removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+  state.selectedPendingPhoto = (photos[index] || photos[index - 1])?.key || '';
+  renderPhotoList();
+}
+
+function moveSelectedPhoto(direction) {
+  if (state.selectedPendingPhoto) return movePendingPhoto(direction);
+  const images = state.photoVehicle?.images || [];
+  const selected = state.selectedVehiclePhoto;
+  const target = images[images.indexOf(selected) + direction];
+  return reorderPhoto(currentVehicleId(), selected, target, direction < 0 ? 'before' : 'after');
 }
 
 function supabaseStoragePathFromPublicUrl(url) {
@@ -3329,7 +3441,10 @@ async function cpanelStorageRequest({ formData = null, payload = null } = {}) {
 }
 
 async function deletePhoto(vehicleId, url) {
+  if (state.vehicleSaving || state.photoReorderSaving) return;
   if (!confirm('¿Eliminar esta foto?')) return;
+  state.photoReorderSaving = true;
+  updateSelectedPhotoActions();
   try {
     const { data, error } = await sb.from('vehicles').select('images').eq('id', vehicleId).single();
     if (error) throw error;
@@ -3346,29 +3461,35 @@ async function deletePhoto(vehicleId, url) {
     const { error: updateError } = await sb.from('vehicles').update({ images: nextImages }).eq('id', vehicleId);
     if (updateError) throw updateError;
 
-    if (state.selectedVehiclePhoto === url) state.selectedVehiclePhoto = nextImages[0] || '';
+    if (currentVehicleId() === vehicleId) renderPhotoList({ id: vehicleId, images: nextImages });
     showMsg('Foto eliminada.', true);
-    renderPhotoList({ id: vehicleId, images: nextImages });
     await loadRows();
   } catch (error) {
     console.error(error);
     showMsg(error.message || 'No se pudo eliminar la foto.', false);
+  } finally {
+    state.photoReorderSaving = false;
+    updateSelectedPhotoActions();
   }
 }
 
-async function uploadFiles(files, vehicleId) {
-  if (!files?.length) return [];
-  const uploaded = [];
-  for (const file of files) {
+async function uploadPendingVehiclePhotos(photos, vehicleId) {
+  for (const photo of photos) {
+    if (photo.uploadedUrl) continue;
+    const file = photo.uploadFile;
     const formData = new FormData();
     formData.append('action', 'upload');
     formData.append('vehicle_id', String(vehicleId));
     formData.append('image', file, file.name);
-    const result = await cpanelStorageRequest({ formData });
-    if (!result.url) throw new Error('cPanel no devolvió la URL de la imagen.');
-    uploaded.push(new URL(result.url, window.location.href).href);
+    try {
+      const result = await cpanelStorageRequest({ formData });
+      if (!result.url) throw new Error('cPanel no devolvió la URL de la imagen.');
+      photo.uploadedUrl = new URL(result.url, window.location.href).href;
+    } catch (error) {
+      throw new Error(`No se pudo subir ${photo.name}. ${error.message}`);
+    }
   }
-  return uploaded;
+  return photos.map((photo) => photo.uploadedUrl);
 }
 
 async function getVehicleById(id) {
@@ -3590,6 +3711,7 @@ async function loadRows() {
 }
 
 async function saveVehicle(triggerButton = $('save')) {
+  if (state.vehicleSaving || state.photoReorderSaving) return;
   hideMsg();
   const id = $('id').value || null;
   const minimumDownPayment = parseMoneyField('minimum_down_payment');
@@ -3636,12 +3758,19 @@ async function saveVehicle(triggerButton = $('save')) {
 
   const saveButton = triggerButton || $('save');
   const originalText = saveButton?.textContent || '';
-  if (saveButton) {
-    saveButton.disabled = true;
-    saveButton.textContent = 'Guardando…';
-  }
+  const saveControls = ['save', 'savePublish', 'saveHidden', 'choosePhotos', 'clear', 'newVehicleBtn']
+    .map($).filter((control) => control && !control.disabled);
+  const photos = [...state.pendingVehiclePhotos];
+  state.vehicleSaving = true;
+  saveControls.forEach((control) => { control.disabled = true; });
+  if (saveButton) saveButton.textContent = 'Guardando…';
+  updateSelectedPhotoActions();
 
   try {
+    await Promise.all(photos.map((photo) => photo.ready));
+    const invalidPhoto = photos.find((photo) => photo.error);
+    if (invalidPhoto) throw new Error(`${invalidPhoto.name}. ${invalidPhoto.error}`);
+
     let savedId = id;
     let compatibility = {};
     if (!id) {
@@ -3652,6 +3781,7 @@ async function saveVehicle(triggerButton = $('save')) {
       if (response.error) throw response.error;
       compatibility = response.compatibility;
       savedId = response.data.id;
+      $('id').value = savedId;
     } else {
       const response = await writeVehicleWithSchemaFallback(
         payload,
@@ -3661,13 +3791,16 @@ async function saveVehicle(triggerButton = $('save')) {
       compatibility = response.compatibility;
     }
 
-    const files = $('photos')?.files;
-    if (files?.length) {
-      const newUrls = await uploadFiles(files, savedId);
+    if (photos.length) {
+      const newUrls = await uploadPendingVehiclePhotos(photos, savedId);
       const currentVehicle = await getVehicleById(savedId);
-      const mergedImages = [...(currentVehicle.images || []), ...newUrls];
+      const existingImages = (Array.isArray(currentVehicle.images) ? currentVehicle.images : [])
+        .filter((url) => !newUrls.includes(url));
+      const mergedImages = [...existingImages, ...newUrls];
       const { error } = await sb.from('vehicles').update({ images: mergedImages }).eq('id', savedId);
       if (error) throw error;
+      resetPendingVehiclePhotos();
+      renderPhotoList({ id: savedId, images: mergedImages });
     }
 
     lastSavedVehicle = await getVehicleById(savedId);
@@ -3686,14 +3819,15 @@ async function saveVehicle(triggerButton = $('save')) {
       showMsg(error.message || 'No se pudo guardar.', false);
     }
   } finally {
-    if (saveButton) {
-      saveButton.disabled = false;
-      saveButton.textContent = originalText;
-    }
+    state.vehicleSaving = false;
+    saveControls.forEach((control) => { control.disabled = false; });
+    if (saveButton) saveButton.textContent = originalText;
+    updateSelectedPhotoActions();
   }
 }
 
 async function saveVehicleWithStatus(status, triggerButton = null) {
+  if (state.vehicleSaving || state.photoReorderSaving) return;
   if ($('status')) $('status').value = status;
   await saveVehicle(triggerButton);
 }
@@ -3783,6 +3917,7 @@ async function duplicateVehicle(id) {
   lastSavedVehicle = duplicate;
   showMsg('Unidad duplicada como oculta. Revisá la ficha antes de publicarla.', true);
   await loadRows();
+  if (state.vehicleSaving) return;
   fillForm(duplicate);
   setVehiclePanel('form');
   setVehicleFormMode('advanced');
@@ -4331,7 +4466,10 @@ function bindEvents() {
     try { await importAdSpendCsv(); alert('Gastos importados correctamente.'); }
     catch (error) { alert(error.message || 'No se pudo importar el CSV.'); }
   });
-  $('photos')?.addEventListener('change', (event) => renderSelectedFilesPreview(event.target.files));
+  $('choosePhotos')?.addEventListener('click', () => $('photos').click());
+  $('photos')?.addEventListener('change', (event) => {
+    if (!state.vehicleSaving && event.target.files.length) queueVehiclePhotos(Array.from(event.target.files));
+  });
   $('newVehicleBtn')?.addEventListener('click', () => {
     clearForm();
     hideMsg();
@@ -4382,17 +4520,10 @@ function bindEvents() {
       alert(error.message || 'No se pudo generar la ficha de mantenimiento.');
     }
   });
-  $('photoMoveLeft')?.addEventListener('click', async () => {
-    const vehicleId = currentVehicleId();
-    if (!vehicleId || !state.selectedVehiclePhoto) return;
-    await movePhoto(vehicleId, state.selectedVehiclePhoto, 'left');
-  });
-  $('photoMoveRight')?.addEventListener('click', async () => {
-    const vehicleId = currentVehicleId();
-    if (!vehicleId || !state.selectedVehiclePhoto) return;
-    await movePhoto(vehicleId, state.selectedVehiclePhoto, 'right');
-  });
+  $('photoMoveLeft')?.addEventListener('click', () => moveSelectedPhoto(-1));
+  $('photoMoveRight')?.addEventListener('click', () => moveSelectedPhoto(1));
   $('photoDeleteSelected')?.addEventListener('click', async () => {
+    if (state.selectedPendingPhoto) return removePendingPhoto();
     const vehicleId = currentVehicleId();
     if (!vehicleId || !state.selectedVehiclePhoto) return;
     await deletePhoto(vehicleId, state.selectedVehiclePhoto);
@@ -4426,7 +4557,6 @@ function bindEvents() {
     const leadArchiveButton = event.target.closest('[data-lead-archive]');
     const leadCopyButton = event.target.closest('[data-lead-copy]');
     const leadContactLink = event.target.closest('[data-lead-contact]');
-    const photoSelectButton = event.target.closest('[data-photo-select]');
     const priceSaveButton = event.target.closest('[data-price-save]');
     const duplicateButton = event.target.closest('[data-duplicate]');
     const editPhotosButton = event.target.closest('[data-edit-photos]');
@@ -4480,7 +4610,9 @@ function bindEvents() {
     }
 
     if (editButton) {
+      if (state.vehicleSaving) return;
       const vehicle = await getVehicleById(editButton.getAttribute('data-edit'));
+      if (state.vehicleSaving) return;
       fillForm(vehicle);
       showMsg('Editando vehículo.', true);
       setView('vehicles');
@@ -4506,6 +4638,7 @@ function bindEvents() {
     }
 
     if (duplicateButton) {
+      if (state.vehicleSaving) return;
       try {
         await duplicateVehicle(duplicateButton.dataset.duplicate);
       } catch (error) {
@@ -4515,8 +4648,10 @@ function bindEvents() {
     }
 
     if (editPhotosButton || completeAdvancedButton) {
+      if (state.vehicleSaving) return;
       const id = editPhotosButton?.dataset.editPhotos || completeAdvancedButton?.dataset.completeAdvanced;
       const vehicle = await getVehicleById(id);
+      if (state.vehicleSaving) return;
       fillForm(vehicle);
       setView('vehicles');
       setVehiclePanel('form');
@@ -4548,6 +4683,7 @@ function bindEvents() {
 
     if (deleteButton) {
       const id = deleteButton.getAttribute('data-del');
+      if (state.vehicleSaving && currentVehicleId() === id) return;
       if (!confirm('¿Eliminar este vehículo? Esta acción no se puede deshacer.')) return;
       const { error } = await sb.from('vehicles').delete().eq('id', id);
       if (error) return showMsg(error.message, false);
@@ -4558,14 +4694,6 @@ function bindEvents() {
     }
 
     if (deletePhotoButton) return void await deletePhoto(deletePhotoButton.getAttribute('data-delphoto'), deletePhotoButton.getAttribute('data-url'));
-
-
-    if (photoSelectButton) {
-      state.selectedVehiclePhoto = photoSelectButton.getAttribute('data-photo-select') || '';
-      const vehicle = currentVehicleId() ? await getVehicleById(currentVehicleId()) : { images: [] };
-      renderPhotoList(vehicle);
-      return;
-    }
 
     if (rateSaveButton) {
       try {
