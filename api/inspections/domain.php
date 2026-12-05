@@ -179,7 +179,9 @@ function rgInspectionValidateDocument($document, array $options = []): array
     $vehicle = $document['vehicle'] ?? (object)[];
     if (rgInspectionKnownKeys($errors,$vehicle,['brand','model','version','plate','km','year'],'vehicle')) {
         $vehicle = rgInspectionMap($vehicle);
-        foreach (['brand','model','version','plate'] as $key) rgInspectionTextField($errors,$vehicle[$key] ?? null,"vehicle.{$key}",['required'=>$final && in_array($key,['brand','version','plate'],true),'max'=>200]);
+        foreach (['brand','plate'] as $key) rgInspectionTextField($errors,$vehicle[$key] ?? null,"vehicle.{$key}",['required'=>$final,'max'=>200]);
+        rgInspectionTextField($errors,$vehicle['model'] ?? null,'vehicle.model',['required'=>$final && rgInspectionClean($vehicle['version'] ?? null) === '','max'=>401]);
+        rgInspectionTextField($errors,$vehicle['version'] ?? null,'vehicle.version',['max'=>200]);
         rgInspectionNumericField($errors,$vehicle['km'] ?? null,'vehicle.km',['required'=>$final]);
         rgInspectionNumericField($errors,$vehicle['year'] ?? null,'vehicle.year',['min'=>1886,'max'=>2200]);
     }
@@ -214,13 +216,41 @@ function rgInspectionValidateDocument($document, array $options = []): array
     return $errors;
 }
 
+function rgInspectionModel(string $model, string $version): string
+{
+    if ($model === '' || $version === '') return $model !== '' ? $model : $version;
+    $modelWords = preg_split('/\s+/u', $model);
+    $trimWords = preg_split('/\s+/u', $version);
+    $overlap = min(count($modelWords), count($trimWords));
+    while ($overlap > 0) {
+        $tail = implode(' ', array_slice($modelWords, -$overlap));
+        $prefix = implode(' ', array_slice($trimWords, 0, $overlap));
+        if (preg_match('/^' . preg_quote($prefix, '/') . '$/iuD', $tail)) break;
+        $overlap--;
+    }
+    return implode(' ', [$model, ...array_slice($trimWords, $overlap)]);
+}
+
+function rgInspectionStockIdentity(array $vehicle): array
+{
+    $brand = rgInspectionClean($vehicle['brand'] ?? null);
+    $model = rgInspectionClean($vehicle['model'] ?? null);
+    $version = rgInspectionClean($vehicle['version'] ?? null);
+    $title = rgInspectionClean($vehicle['title'] ?? null);
+    if ($brand !== '') {
+        $title = preg_replace('/^' . preg_quote($brand, '/') . '(?:\s+|$)/iu', '', $title, 1) ?? $title;
+    }
+    $fullModel = $version !== '' ? rgInspectionModel($model !== '' ? $model : $title, $version) : ($title !== '' ? $title : $model);
+    return ['brand' => $brand, 'model' => $fullModel];
+}
+
 function rgInspectionCreateDocument(array $vehicle = []): array
 {
     $optionalNumber = static fn($value)=>rgInspectionHasValue($value) && (is_numeric($value) || is_bool($value)) && is_finite((float)$value) ? 0+$value : null;
     $answers = [];
     foreach (rgInspectionItems(rgInspectionConfig()) as $item) $answers[$item['id']] = ['rating'=>null,'na_reason'=>'','notes'=>'','value'=>(object)[]];
     return ['inspection_date'=>'','locality'=>'Río Grande, Tierra del Fuego','owner'=>['name'=>'','phone'=>'','email'=>''],
-        'vehicle'=>['brand'=>rgInspectionClean($vehicle['brand'] ?? null),'model'=>rgInspectionClean($vehicle['model'] ?? null),'version'=>rgInspectionClean(($vehicle['version'] ?? '') ?: (($vehicle['model'] ?? '') ?: ($vehicle['title'] ?? ''))),'plate'=>rgInspectionClean($vehicle['plate'] ?? null),'km'=>$optionalNumber($vehicle['km'] ?? null),'year'=>$optionalNumber($vehicle['year'] ?? null)],
+        'vehicle'=>[...rgInspectionStockIdentity($vehicle),'plate'=>rgInspectionClean($vehicle['plate'] ?? null),'km'=>$optionalNumber($vehicle['km'] ?? null),'year'=>$optionalNumber($vehicle['year'] ?? null)],
         'inspector_name'=>'','show_inspector'=>false,'observations'=>'','internal_notes'=>'','fitness'=>null,'risk'=>null,'verdict_reason'=>'',
         'signature'=>['name'=>'','signed_at'=>'','consent_public'=>false,'image_data_url'=>''],'answers'=>$answers];
 }
@@ -299,3 +329,24 @@ function rgInspectionPublicReport(?array $row, array $evidence = [], array $opti
     return $report;
 }
 function rgInspectionInternalReport(?array $row, array $evidence = []): ?array { return $row ? rgInspectionProjectReport($row,$evidence,true) : null; }
+
+/** Anonymous API boundary. Full report projections remain for authenticated exports. */
+function rgInspectionPublicSummary(?array $row): ?array
+{
+    $report = rgInspectionPublicReport($row);
+    if (!$report || empty($report['published_at'])) return null;
+    $summary = [
+        'id'=>$report['id'],'vehicle_id'=>$report['vehicle_id'],'status'=>$report['status'],'version'=>$report['version'],
+        'approved_at'=>$report['approved_at'],'published_at'=>$report['published_at'],
+        'inspection_date'=>$report['inspection_date'],'locality'=>$report['locality'],
+        'fitness'=>$report['fitness'],'risk'=>$report['risk'],'verdict_reason'=>$report['verdict_reason'],
+        'score'=>[
+            'complete'=>$report['score']['complete'],'total_100'=>$report['score']['total_100'],'nota_10'=>$report['score']['nota_10'],
+            'categories'=>array_map(static fn($category)=>[
+                'id'=>$category['id'],'label'=>$category['label'],'max'=>$category['max'],'points'=>$category['points'],'complete'=>$category['complete'],
+            ],$report['score']['categories']),
+        ],
+    ];
+    if (($report['show_inspector'] ?? false) === true) { $summary['inspector_name'] = $report['inspector_name']; $summary['show_inspector'] = true; }
+    return $summary;
+}

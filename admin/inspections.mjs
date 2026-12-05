@@ -1,4 +1,6 @@
 import { CONFIG, scoreInspection, validateDocument, publicReport, internalReport, usesPercentageScore } from '../inspections/domain.mjs';
+import { formatInspectionVehicle } from '../inspections/presentation.mjs';
+import { inspectionModel } from '../inspections/vehicle.mjs';
 import { downloadInspectionPdf, ratingLabel } from '../inspections/pdf.mjs';
 import { inspectionEndpoint, inspectionHeaders } from '../inspections/transport.mjs';
 
@@ -45,6 +47,11 @@ async function request(action, payload = {}, form = null) {
     failure.details = result.details;
     failure.status = response.status;
     throw failure;
+  }
+  const vehicle = result.data?.document?.vehicle;
+  if (vehicle && Object.hasOwn(vehicle, 'version')) {
+    vehicle.model = inspectionModel(vehicle.model, vehicle.version);
+    delete vehicle.version;
   }
   return result.data;
 }
@@ -178,7 +185,7 @@ function renderEditor() {
   $('reportStatus').textContent = statusLabels[state.row.status] || state.row.status;
   $('reportTitle').textContent = `Peritaje · ${dateLabel(doc.inspection_date)}`;
   $('reportMeta').textContent = `Folio ${String(state.row.id).slice(0, 8)} · Revisión ${state.row.revision}`;
-  $('inspectionForm').innerHTML = `<details class="inspection-section" id="generalSection" open><summary><span>Datos generales y vehículo<small>RG CARS TDF S.R.L. · Copia histórica</small></span></summary><div class="inspection-section-body"><div class="inspection-fields inspection-general-fields">${field('Fecha de inspección', 'inspection_date', { type: 'date' })}${field('Localidad', 'locality')}${field('Marca', 'vehicle.brand')}${field('Modelo', 'vehicle.model')}${field('Versión', 'vehicle.version')}${field('Dominio', 'vehicle.plate')}${field('Kilometraje', 'vehicle.km', { type: 'number', min: 0, step: '1' })}${field('Año', 'vehicle.year', { type: 'number', min: 1886, max: 2200, step: '1' })}${field('Perito', 'inspector_name')}${checkField('Autorizar nombre del perito en el informe público', 'show_inspector')}</div></div></details>
+  $('inspectionForm').innerHTML = `<details class="inspection-section" id="generalSection" open><summary><span>Datos generales y vehículo<small>RG CARS TDF S.R.L. · Copia histórica</small></span></summary><div class="inspection-section-body"><div class="inspection-fields inspection-general-fields">${field('Fecha de inspección', 'inspection_date', { type: 'date' })}${field('Localidad', 'locality')}${field('Marca', 'vehicle.brand')}${field('Modelo', 'vehicle.model', { maxLength: 401 })}${field('Dominio', 'vehicle.plate')}${field('Kilometraje', 'vehicle.km', { type: 'number', min: 0, step: '1' })}${field('Año', 'vehicle.year', { type: 'number', min: 1886, max: 2200, step: '1' })}${field('Perito', 'inspector_name')}${checkField('Autorizar nombre del perito en el informe público', 'show_inspector')}</div></div></details>
     <details class="inspection-section" id="ownerSection"><summary><span>Propietario · datos privados<small>Solo administrador autorizado y PDF interno</small></span></summary><div class="inspection-section-body"><div class="inspection-fields">${field('Nombre', 'owner.name')}${field('Teléfono', 'owner.phone', { type: 'tel' })}${field('Email', 'owner.email', { type: 'email' })}</div></div></details>
     ${configForRow().categories.map((category) => `<details class="inspection-section inspection-category" id="section-${esc(category.id)}" open><summary><span>${esc(category.label)}<small data-category-summary="${esc(category.id)}"></small></span><span><progress class="inspection-progress" max="${category.items.length}" value="0" data-category-progress="${esc(category.id)}" aria-label="Progreso de ${esc(category.label)}"></progress><small data-category-points="${esc(category.id)}"></small></span></summary><div class="inspection-section-body">${category.items.map(itemMarkup).join('')}</div></details>`).join('')}
     <details class="inspection-section" id="verdictSection"><summary><span>Dictámenes, observaciones y firma<small>Decisiones explícitas del perito</small></span></summary><div class="inspection-section-body"><div class="inspection-fields">${field('Estado general', 'fitness', { options: ['Apto', 'No apto'] })}${field('Nivel de riesgo', 'risk', { options: ['Bajo', 'Medio', 'Alto'] })}${field('Fundamento de aptitud y riesgo', 'verdict_reason', { type: 'textarea', wide: true, maxLength: 4000, help: 'Indicá los hallazgos relevantes. La nota no determina aptitud ni riesgo.' })}${field('Observaciones generales (públicas)', 'observations', { type: 'textarea', wide: true, maxLength: 8000 })}${field('Notas internas privadas', 'internal_notes', { type: 'textarea', wide: true, maxLength: 8000 })}</div><div class="inspection-signature"><h3>Firma electrónica simple del perito</h3><p class="inspection-help">Firma capturada con mouse, dedo o lápiz. No es una firma digital certificada.</p><canvas id="signatureCanvas" width="600" height="180" aria-label="Área para dibujar la firma del perito" aria-disabled="${!editable()}"></canvas>${editable() ? '<button type="button" class="btn btn-ghost" id="clearSignature">Borrar firma</button><label class="inspection-field"><span>O adjuntar imagen de la firma</span><input type="file" id="signatureFile" accept="image/png" /><small>PNG de hasta 150 KB. Alternativa al dibujo para accesibilidad.</small></label>' : ''}<div class="inspection-fields">${field('Nombre del firmante', 'signature.name')}${field('Fecha de conformidad', 'signature.signed_at', { type: 'date' })}</div><p>${checkField('El perito autoriza expresamente incluir su firma en el informe público', 'signature.consent_public')}</p><p class="inspection-help">Sin esta autorización la firma se conserva únicamente en el informe interno.</p></div></div></details>`;
@@ -351,7 +358,7 @@ function preview(internal) {
   const score = report.scoring || report.score || state.row.scoring_snapshot?.score || scoreInspection(state.row.document.answers, config);
   const vehicle = doc.vehicle || {};
   $('previewTitle').textContent = internal ? 'Previsualización interna · datos privados' : 'Previsualización del informe público';
-  const parts = [`<p><strong>FICHA DE PERITAJE · RG CARS TDF S.R.L.</strong><br>${esc(doc.locality)} · ${dateLabel(doc.inspection_date)}<br>Folio ${esc(state.row.id)} · ${esc(statusLabels[state.row.status])}</p><p>${esc([vehicle.brand, vehicle.model, vehicle.version, vehicle.year].filter(Boolean).join(' · '))}<br>Dominio ${esc(vehicle.plate || '—')} · ${esc(vehicle.km ?? '—')} km</p>`];
+  const parts = [`<p><strong>FICHA DE PERITAJE · RG CARS TDF S.R.L.</strong><br>${esc(doc.locality)} · ${dateLabel(doc.inspection_date)}<br>Folio ${esc(state.row.id)} · ${esc(statusLabels[state.row.status])}</p><p>${esc([formatInspectionVehicle(vehicle), vehicle.year].filter(Boolean).join(' · '))}<br>Dominio ${esc(vehicle.plate || '—')} · ${esc(vehicle.km ?? '—')} km</p>`];
   if (internal) parts.push(`<p><strong>Propietario · privado</strong><br>${esc(doc.owner?.name)} · ${esc(doc.owner?.phone)} · ${esc(doc.owner?.email)}</p>`);
   if (doc.inspector_name) parts.push(`<p>Perito: ${esc(doc.inspector_name)}</p>`);
   parts.push(`<p><strong>${score.complete ? `${pretty(score.nota_10)} / 10` : 'Sin nota definitiva'}</strong> · Estado: ${esc(doc.fitness || 'Pendiente')} · Riesgo: ${esc(doc.risk || 'Pendiente')}</p>`);
@@ -556,13 +563,17 @@ async function init() {
   $('sessionEmail').textContent = data.session.user?.email || 'Email no disponible';
   $('sessionIdentity').hidden = false;
   state.vehicleId = new URLSearchParams(window.location.search).get('vehicle_id') || '';
-  if (!state.vehicleId) throw new Error('Abrí Peritaje desde la ficha de un vehículo del administrador.');
   state.capabilities = { ...state.capabilities, ...await request('capabilities') };
   $('sessionRole').textContent = state.capabilities.can_approve ? 'Administrador' : state.capabilities.can_edit ? 'Inspector' : 'Sin acceso a peritajes';
   if (!state.capabilities.can_edit && !state.capabilities.can_approve) throw new Error('Tu usuario no está habilitado para consultar peritajes. Solicitá acceso al administrador.');
-  const vehicleResult = await state.client.from('vehicles').select('*').eq('id', state.vehicleId).single();
-  if (vehicleResult.error || !vehicleResult.data) throw new Error('No se pudo cargar el vehículo vinculado.');
-  state.vehicle = vehicleResult.data;
+  if (!state.vehicleId) { window.location.replace('./admin.html#vehicles'); return; }
+  if (state.capabilities.inspections_only) {
+    state.vehicle = await request('vehicle', { vehicle_id: state.vehicleId });
+  } else {
+    const vehicleResult = await state.client.from('vehicles').select('*').eq('id', state.vehicleId).single();
+    if (vehicleResult.error || !vehicleResult.data) throw new Error('No se pudo cargar el vehículo vinculado.');
+    state.vehicle = vehicleResult.data;
+  }
   $('vehicleTitle').textContent = state.vehicle.title || [state.vehicle.brand, state.vehicle.model].filter(Boolean).join(' ') || 'Vehículo';
   $('vehicleMeta').textContent = [state.vehicle.plate, state.vehicle.year, state.vehicle.km != null ? `${pretty(state.vehicle.km)} km` : ''].filter(Boolean).join(' · ');
   $('vehiclePublicLink').href = `../vehicle.html?id=${encodeURIComponent(state.vehicleId)}`;

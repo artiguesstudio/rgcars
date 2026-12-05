@@ -59,9 +59,10 @@ function rgInspectionFullRow(PDO $db, array $row, array $actor): array
 function rgInspectionLockPermission(PDO $db, array $actor): array
 {
     if (($actor['capabilities']['can_edit'] ?? false) !== true) throw new RgcInspectionHttpError(403, 'Tu usuario no está habilitado para peritajes.');
-    $grant = rgInspectionQuery($db, 'SELECT role,can_na,is_active FROM rg_inspection_permissions WHERE user_id=? FOR UPDATE', [$actor['id']])->fetch();
-    if (!$grant || (int) $grant['is_active'] !== 1) throw new RgcInspectionHttpError(403, 'Tu permiso para peritajes fue revocado.');
-    return ['can_edit' => true, 'can_approve' => $grant['role'] === 'admin', 'can_na' => (int) $grant['can_na'] === 1];
+    $grant = rgInspectionQuery($db, 'SELECT email,user_id,role,can_na,is_active,from_backoffice FROM rg_inspection_permissions WHERE user_id=? FOR UPDATE', [$actor['id']])->fetch();
+    $caps = rgInspectionGrantCapabilities($grant ?: null, $actor['id'], $actor['backoffice_admin'] ?? false);
+    if (!$caps['can_edit']) throw new RgcInspectionHttpError(403, 'Tu permiso para peritajes fue revocado.');
+    return $caps;
 }
 
 function rgInspectionLockVehicle(PDO $db, string $vehicleId): void
@@ -133,10 +134,14 @@ function rgInspectionUpdateColumns(PDO $db, string $id, array $fields): void
 
 function rgInspectionMutate(PDO $db, array $actor, string $id, int $revision, string $action, array $body): array
 {
-    return rgInspectionTransaction($db, static function () use ($db, $actor, $id, $revision, $action, $body): array {
+    if (($actor['capabilities']['can_edit'] ?? false) !== true) throw new RgcInspectionHttpError(403, 'Tu usuario no está habilitado para peritajes.');
+    // vehicle_id is immutable. Read it before opening a repeatable-read snapshot
+    // so two administrators publishing different reports see the latest current pointer.
+    $vehicleId = rgInspectionQuery($db, 'SELECT vehicle_id FROM rg_inspections WHERE id=?', [$id])->fetchColumn();
+    return rgInspectionTransaction($db, static function () use ($db, $actor, $id, $vehicleId, $revision, $action, $body): array {
         $caps = rgInspectionLockPermission($db, $actor);
-        $existing = rgInspectionFind($db, $id);
-        rgInspectionLockVehicle($db, $existing['vehicle_id']);
+        if ($vehicleId === false) throw new RgcInspectionHttpError(404, 'No se encontró el peritaje.');
+        rgInspectionLockVehicle($db, (string) $vehicleId);
         $row = rgInspectionFind($db, $id, true);
         if ($row['revision'] !== $revision) throw new RgcInspectionHttpError(409, 'Otra persona modificó este peritaje. Recargá antes de continuar.');
         $fields = ['revision' => $row['revision'] + 1];

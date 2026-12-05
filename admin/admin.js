@@ -110,7 +110,7 @@ function resolveAccessProfile(sessionOrUser = null) {
     ...(customProfile || {}),
   };
 
-  const allowedViews = Array.isArray(profile.allowedViews) && profile.allowedViews.length
+  const allowedViews = Array.isArray(profile.allowedViews) && (profile.allowedViews.length || profile.landingPath)
     ? profile.allowedViews.filter(Boolean)
     : [...defaultProfile.allowedViews];
 
@@ -293,6 +293,9 @@ function setSidebarCollapsed(collapsed, { persist = true } = {}) {
 
 function initSidebarState() {
   setSidebarCollapsed(readSidebarPreference(), { persist: false });
+  $('adminSidebarToggle')?.addEventListener('click', () => {
+    setSidebarCollapsed(!state.sidebarCollapsed);
+  });
 }
 
 function setVehiclePanel(panel = 'stock') {
@@ -4380,9 +4383,6 @@ async function importAdSpendCsv() {
 
 function bindEvents() {
   bindPhotoDragAndDrop();
-  $('adminSidebarToggle')?.addEventListener('click', () => {
-    setSidebarCollapsed(!state.sidebarCollapsed);
-  });
 
   document.querySelectorAll('[data-view]').forEach((button) => {
     button.addEventListener('click', () => setView(button.dataset.view));
@@ -4528,12 +4528,6 @@ function bindEvents() {
     if (!vehicleId || !state.selectedVehiclePhoto) return;
     await deletePhoto(vehicleId, state.selectedVehiclePhoto);
   });
-  $('logout')?.addEventListener('click', async (event) => {
-    event.preventDefault();
-    await sb.auth.signOut();
-    window.location.href = './login.html';
-  });
-
   document.addEventListener('input', (event) => {
     const input = event.target.closest?.('[data-price-value], [data-price-minimum]');
     if (!input) return;
@@ -4808,9 +4802,57 @@ function initLogin() {
     if (error) return alert(error.message);
     if (data?.session) {
       const access = resolveAccessProfile(data.user || data.session);
-      window.location.href = `./admin.html#${encodeURIComponent(access.landingView || 'overview')}`;
+      window.location.href = access.landingPath || `./admin.html#${encodeURIComponent(access.landingView || 'overview')}`;
     }
   });
+}
+
+async function initInspectionCatalog(session) {
+  const stock = document.querySelector('[data-vehicle-pane="stock"]');
+  document.querySelector('[data-view-panel="vehicles"]').replaceChildren(stock);
+  document.querySelectorAll('[data-quick-view], [data-view][hidden], [data-view-panel][hidden], .admin-nav-group[hidden], #newVehicleBtn')
+    .forEach((element) => element.remove());
+  $('adminVehicleStatusFilter').closest('.field').remove();
+  setView('vehicles');
+  $('adminViewCopy').textContent = state.access.note;
+
+  const search = $('adminSearch');
+  const results = $('rows');
+  const meta = $('adminSearchMeta');
+  document.querySelector('[data-view="vehicles"]').addEventListener('click', () => search.focus());
+  const render = () => {
+    state.vehicleSearch = search.value.trim().toLowerCase();
+    const vehicles = filteredVehicleRows();
+    results.innerHTML = vehicles.map((vehicle) => {
+      const title = vehicle.title || [vehicle.brand, vehicle.model].filter(Boolean).join(' ') || 'Vehículo';
+      const subtitle = [vehicle.plate, vehicle.year].filter(Boolean).join(' · ');
+      return `<article class="admin-summary-item"><strong>${escape(title)}</strong><span>${escape(subtitle)}</span>
+        <a class="btn btn-ghost" href="./inspections.html?vehicle_id=${encodeURIComponent(vehicle.id)}">Peritaje</a></article>`;
+    }).join('');
+    meta.textContent = vehicles.length ? `${vehicles.length} vehículo${vehicles.length === 1 ? '' : 's'}`
+      : state.vehicleSearch ? 'No encontramos coincidencias.' : 'No hay vehículos disponibles.';
+  };
+
+  try {
+    const { inspectionEndpoint, inspectionHeaders } = await import('../inspections/transport.mjs');
+    const request = async (action) => {
+      const response = await fetch(inspectionEndpoint(window.RG), {
+        method: 'POST', headers: inspectionHeaders(window.RG, session.access_token),
+        body: JSON.stringify({ action }), cache: 'no-store',
+      });
+      const result = await response.json();
+      if (!response.ok || result.error) throw new Error(result.error || 'No se pudo consultar el catálogo.');
+      return result.data;
+    };
+    const permissions = await request('capabilities');
+    if (!permissions?.can_edit) throw new Error('Tu usuario no está habilitado para cargar peritajes.');
+    state.vehicles = await request('vehicles');
+    state.vehicles.sort((a, b) => String(a.title || a.model || '').localeCompare(String(b.title || b.model || ''), 'es'));
+    render();
+    search.addEventListener('input', render);
+  } catch (error) {
+    meta.textContent = error.message || 'No se pudo cargar el catálogo de vehículos.';
+  }
 }
 
 async function initAdmin() {
@@ -4819,8 +4861,15 @@ async function initAdmin() {
   if (!session) return;
   state.session = session;
   state.access = resolveAccessProfile(session);
+  if (state.access.landingPath) { window.location.replace(state.access.landingPath); return; }
   applyAccessControl();
   initSidebarState();
+  $('logout')?.addEventListener('click', async (event) => {
+    event.preventDefault();
+    await sb.auth.signOut();
+    window.location.href = './login.html';
+  });
+  if (state.access.key === 'inspections_only') return initInspectionCatalog(session);
   bindEvents();
   clearForm();
   setVehiclePanel('stock');

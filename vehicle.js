@@ -505,7 +505,7 @@ async function loadRelated(vehicle) {
     const { data, error } = await sb
       .from('vehicles')
       .select('*')
-      .neq('status', 'hidden')
+      .eq('status', 'available')
       .neq('id', vehicle.id)
       .order('created_at', { ascending: false })
       .limit(18);
@@ -513,6 +513,7 @@ async function loadRelated(vehicle) {
     if (error) throw error;
 
     const related = (data || [])
+      .filter((item) => item.status === 'available' && item.id !== vehicle.id)
       .map((item) => ({ ...item, _score: relatedScore(vehicle, item) }))
       .sort((a, b) => (b._score - a._score) || ((b.featured ? 1 : 0) - (a.featured ? 1 : 0)))
       .slice(0, 3);
@@ -557,7 +558,7 @@ async function load() {
     $detail.innerHTML = detailMarkup(data);
     bindDetailEvents();
     bindVehicleFinancingAction(data);
-    import('./inspections/public.mjs?v=20261106-public-layout').then(({ mountPublicInspection }) => mountPublicInspection(data.id)).catch(() => {});
+    import('./inspections/public.mjs?v=20261126-public-summary').then(({ mountPublicInspection }) => mountPublicInspection(data.id)).catch(() => {});
     window.RGShared.trackEvent?.('view_item', {
       vehicle_id: data.id,
       item_id: String(data.id),

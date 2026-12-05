@@ -2705,6 +2705,14 @@ body.feedback-modal-open {
   line-height: 1.55;
 }
 
+#rows > .admin-summary-item > .btn {
+  align-self: flex-start;
+  width: auto;
+  min-height: 36px;
+  padding: 4px 12px;
+  font-size: .8125rem;
+}
+
 .admin-toolbar-grid {
   display: grid;
   grid-template-columns: 1fr 220px;

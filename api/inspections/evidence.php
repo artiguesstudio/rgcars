@@ -44,14 +44,15 @@ function rgInspectionEvidenceSignature(string $id, string $scope, int $expires, 
 
 function rgInspectionEvidenceUrl(string $id, bool $public, string $actor = ''): string
 {
+    if ($public) throw new RgcInspectionHttpError(403, 'El detalle y las evidencias del peritaje requieren acceso al backoffice.');
     $base = rgInspectionSetting('RGC_INSPECTION_ENDPOINT_URL', rtrim(rgInspectionSetting('RGC_SITE_URL', 'https://rgcars.com.ar'), '/') . '/api/inspections.php');
     $parsed = parse_url($base);
     if (!is_array($parsed) || ($parsed['scheme'] ?? '') !== 'https' || empty($parsed['host']) || isset($parsed['user']) || isset($parsed['pass']) || isset($parsed['query']) || isset($parsed['fragment'])) {
         throw new RgcInspectionHttpError(503, 'La URL de evidencias debe ser un endpoint HTTPS válido.');
     }
-    $scope = $public ? 'public' : 'private';
-    $expires = time() + ($public ? 60 : 300);
-    $actor = $public ? '' : rgInspectionUuid($actor);
+    $scope = 'private';
+    $expires = time() + 300;
+    $actor = rgInspectionUuid($actor);
     return $base . '?' . http_build_query([
         'action' => 'evidence', 'id' => $id, 'scope' => $scope, 'exp' => $expires,
         'actor' => $actor, 'signature' => rgInspectionEvidenceSignature($id, $scope, $expires, $actor),
@@ -60,12 +61,14 @@ function rgInspectionEvidenceUrl(string $id, bool $public, string $actor = ''): 
 
 function rgInspectionEvidenceList(PDO $db, string $inspectionId, bool $public, string $actor = ''): array
 {
-    $rows = rgInspectionQuery($db, 'SELECT id,item_id,caption,approved_public,mime_type,size_bytes,created_at FROM rg_inspection_evidence WHERE inspection_id=?' . ($public ? ' AND approved_public=1' : '') . ' ORDER BY created_at,id', [$inspectionId])->fetchAll();
-    return array_map(static function (array $row) use ($public, $actor): array {
+    // Anonymous responses never query evidence or issue downloadable links.
+    if ($public) return [];
+    $rows = rgInspectionQuery($db, 'SELECT id,item_id,caption,approved_public,mime_type,size_bytes,created_at FROM rg_inspection_evidence WHERE inspection_id=? ORDER BY created_at,id', [$inspectionId])->fetchAll();
+    return array_map(static function (array $row) use ($actor): array {
         $row['approved_public'] = (bool) $row['approved_public'];
         $row['size_bytes'] = (int) $row['size_bytes'];
         $row['created_at'] = str_replace(' ', 'T', $row['created_at']) . 'Z';
-        $row['signed_url'] = rgInspectionEvidenceUrl($row['id'], $public, $actor);
+        $row['signed_url'] = rgInspectionEvidenceUrl($row['id'], false, $actor);
         return $row;
     }, $rows);
 }
@@ -153,30 +156,30 @@ function rgInspectionMutateEvidence(PDO $db, array $row, array $actor, array $ca
     return ['evidence_id' => $id];
 }
 
+function rgInspectionRequirePrivateEvidenceScope(): void
+{
+    // Revokes old public links immediately, regardless of signature or expiry.
+    if (($_GET['scope'] ?? '') !== 'private') throw new RgcInspectionHttpError(403, 'El detalle y las evidencias del peritaje requieren acceso al backoffice.');
+}
+
 function rgInspectionServeEvidence(PDO $db): never
 {
+    rgInspectionRequirePrivateEvidenceScope();
     $id = rgInspectionUuid(is_string($_GET['id'] ?? null) ? $_GET['id'] : '');
     $scope = $_GET['scope'] ?? '';
     $expires = filter_var($_GET['exp'] ?? null, FILTER_VALIDATE_INT);
     $actor = is_string($_GET['actor'] ?? null) ? $_GET['actor'] : '';
     $signature = is_string($_GET['signature'] ?? null) ? $_GET['signature'] : '';
-    if (!in_array($scope, ['public','private'], true) || !is_int($expires) || $expires < time()
-        || $expires > time() + ($scope === 'public' ? 60 : 300) + 30 || !preg_match('/^[a-f0-9]{64}$/D', $signature)
+    if (!is_int($expires) || $expires < time()
+        || $expires > time() + 330 || !preg_match('/^[a-f0-9]{64}$/D', $signature)
         || !hash_equals(rgInspectionEvidenceSignature($id, $scope, $expires, $actor), $signature)) {
         throw new RgcInspectionHttpError(403, 'El enlace de evidencia venció o no es válido. Actualizá el informe.');
     }
     $photo = rgInspectionQuery($db, 'SELECT e.*,i.status,i.vehicle_id FROM rg_inspection_evidence e JOIN rg_inspections i ON i.id=e.inspection_id WHERE e.id=?', [$id])->fetch();
     if (!$photo) throw new RgcInspectionHttpError(404, 'La evidencia no está disponible.');
-    if ($scope === 'public') {
-        $current = rgInspectionQuery($db, 'SELECT inspection_id FROM rg_inspection_current WHERE vehicle_id=?', [$photo['vehicle_id']])->fetchColumn();
-        if ($actor !== '' || !(bool) $photo['approved_public'] || $photo['status'] !== 'published' || $current !== $photo['inspection_id']) throw new RgcInspectionHttpError(404, 'La evidencia no está publicada.');
-        // Vehicle visibility was checked when issuing this 60-second URL. Current
-        // report/photo approval is checked again here, including archived reports.
-    } else {
-        $actor = rgInspectionUuid($actor);
-        $active = rgInspectionQuery($db, 'SELECT is_active FROM rg_inspection_permissions WHERE user_id=?', [$actor])->fetchColumn();
-        if ((int) $active !== 1) throw new RgcInspectionHttpError(403, 'El acceso a la evidencia fue revocado.');
-    }
+    $actor = rgInspectionUuid($actor);
+    $active = rgInspectionQuery($db, 'SELECT is_active FROM rg_inspection_permissions WHERE user_id=?', [$actor])->fetchColumn();
+    if ((int) $active !== 1) throw new RgcInspectionHttpError(403, 'El acceso a la evidencia fue revocado.');
     $path = rgInspectionEvidencePath($photo['storage_path']);
     if (!is_file($path) || !is_readable($path)) throw new RgcInspectionHttpError(404, 'La foto no está disponible.');
     header('Content-Type: ' . $photo['mime_type']);

@@ -4,6 +4,8 @@ declare(strict_types=1);
 // Shared runtime for the cPanel inspection API. No application secrets belong here.
 const RGC_INSPECTION_MAX_IMAGE_BYTES = 8388608;
 const RGC_INSPECTION_MAX_JSON_BYTES = 1048576;
+const RGC_INSPECTION_WORKSHOP_EMAIL = 'taller@rgcars.com.ar';
+const RGC_INSPECTION_STOCK_COLUMNS = 'id,title,brand,model,plate,year,km';
 
 final class RgcInspectionHttpError extends RuntimeException
 {
@@ -187,28 +189,108 @@ function rgInspectionAuthenticate(PDO $db): array
     }
     $id = rgInspectionUuid($user['id']);
     $email = strtolower(trim($user['email']));
-    // The existing backoffice already reads active profiles through its RLS.
-    // Missing/denied profiles fail closed; no front-end roles or email defaults.
-    $profiles = rgInspectionSupabase('/rest/v1/admin_access_profiles', $token, ['select' => 'email,is_active', 'email' => 'eq.' . $email, 'is_active' => 'eq.true', 'limit' => '2']);
-    $activeProfile = $profiles['status'] === 200 && count($profiles['data'] ?? []) === 1 && ($profiles['data'][0]['is_active'] ?? false) === true;
-    $stmt = $db->prepare('SELECT email,user_id,role,can_na,is_active FROM rg_inspection_permissions WHERE email = ?');
-    $stmt->execute([$email]);
-    $grant = $stmt->fetch();
-    $allowed = $activeProfile && $grant && (int) $grant['is_active'] === 1 && ($grant['user_id'] === null || hash_equals($grant['user_id'], $id));
-    if ($allowed && $grant['user_id'] === null) {
-        // Bind explicitly seeded email to its first verified Auth UUID. A later
-        // account with the same email needs a deliberate permission reassignment.
-        $bind = $db->prepare('UPDATE rg_inspection_permissions SET user_id = ? WHERE email = ? AND user_id IS NULL AND is_active = 1');
-        $bind->execute([$id, $email]);
-        $stmt->execute([$email]);
-        $grant = $stmt->fetch();
-        $allowed = $grant && is_string($grant['user_id']) && hash_equals($grant['user_id'], $id);
+    $profile = null;
+    if ($email !== RGC_INSPECTION_WORKSHOP_EMAIL) {
+        $profiles = rgInspectionSupabase('/rest/v1/admin_access_profiles', $token, [
+            'select' => '*', 'email' => 'eq.' . $email, 'is_active' => 'eq.true', 'limit' => '2',
+        ]);
+        if ($profiles['status'] !== 200 || !is_array($profiles['data'])) {
+            throw new RgcInspectionHttpError(503, 'No se pudo verificar el perfil de backoffice.');
+        }
+        if (count($profiles['data']) === 1) $profile = $profiles['data'][0];
     }
-    return ['id' => $id, 'email' => $email, 'token' => $token, 'capabilities' => [
-        'can_edit' => (bool) $allowed,
-        'can_approve' => $allowed && $grant['role'] === 'admin',
-        'can_na' => $allowed && (int) $grant['can_na'] === 1,
-    ]];
+    return rgInspectionAuthorizeIdentity($db, $id, $email, !empty($user['email_confirmed_at']), $profile) + ['token' => $token];
+}
+
+/** The profile comes from the authenticated server query, never from the browser. */
+function rgInspectionAuthorizeIdentity(PDO $db, string $id, string $email, bool $confirmed, ?array $profile): array
+{
+    $workshop = $email === RGC_INSPECTION_WORKSHOP_EMAIL;
+    $activeProfile = ($profile['is_active'] ?? false) === true
+        && strtolower(trim((string) ($profile['email'] ?? ''))) === $email
+        && (!isset($profile['user_id']) || $profile['user_id'] === $id);
+    $admin = !$workshop && $confirmed && $activeProfile
+        && ($profile['role_key'] ?? '') === 'full_admin' && ($profile['restricted'] ?? true) === false;
+    $actor = ['id' => $id, 'email' => $email, 'backoffice_admin' => $admin];
+    $select = $db->prepare('SELECT email,user_id,role,can_na,is_active,from_backoffice FROM rg_inspection_permissions WHERE email=?');
+    $select->execute([$email]);
+    $grant = $select->fetch() ?: null;
+    if (!$grant && $confirmed && ($workshop || $admin)) {
+        // An existing email/UUID assignment or a revocation always wins a race.
+        $add = $db->prepare("INSERT INTO rg_inspection_permissions(email,user_id,role,can_na,is_active,from_backoffice)
+            VALUES (?,?,'inspector',1,1,?) ON DUPLICATE KEY UPDATE email=rg_inspection_permissions.email");
+        $add->execute([$email, $id, (int) $admin]);
+        $select->execute([$email]);
+        $grant = $select->fetch() ?: null;
+    }
+    if ($grant && $grant['user_id'] === null && $confirmed && ($workshop || $activeProfile) && (int) $grant['is_active'] === 1) {
+        $bind = $db->prepare('UPDATE rg_inspection_permissions SET user_id=? WHERE email=? AND user_id IS NULL AND is_active=1');
+        try { $bind->execute([$id, $email]); }
+        catch (PDOException $error) {
+            // Another email may already be bound to this UUID. Never reassign it.
+            if ((int) ($error->errorInfo[1] ?? 0) !== 1062) throw $error;
+        }
+        $select->execute([$email]);
+        $grant = $select->fetch() ?: null;
+    }
+    $eligible = $workshop ? $confirmed : $activeProfile;
+    $actor['capabilities'] = rgInspectionGrantCapabilities($eligible ? $grant : null, $id, $admin);
+    return $actor;
+}
+
+function rgInspectionGrantCapabilities(?array $grant, string $id, bool $backofficeAdmin): array
+{
+    $workshop = strtolower((string) ($grant['email'] ?? '')) === RGC_INSPECTION_WORKSHOP_EMAIL;
+    $allowed = $grant !== null && $grant['user_id'] === $id && (int) $grant['is_active'] === 1
+        && (!(int) $grant['from_backoffice'] || $backofficeAdmin);
+    return [
+        'can_edit' => $allowed,
+        'can_approve' => $allowed && !$workshop && ($backofficeAdmin || $grant['role'] === 'admin'),
+        'can_na' => $allowed && ($backofficeAdmin || (int) $grant['can_na'] === 1),
+        'inspections_only' => $allowed && $workshop,
+    ];
+}
+
+function rgInspectionStock(array $actor, ?string $id = null): array
+{
+    $table = '/rest/v1/vehicles';
+    $workshopStock = '/rest/v1/rpc/rg_inspection_workshop_stock';
+    $path = $actor['capabilities']['inspections_only'] ? $workshopStock : $table;
+    $query = ['select' => RGC_INSPECTION_STOCK_COLUMNS, 'order' => 'id.asc', 'limit' => $id === null ? '250' : '1'];
+    if ($id !== null) $query['id'] = 'eq.' . $id;
+    $vehicles = [];
+    do {
+        $response = rgInspectionSupabase($path, $actor['token'], $query);
+        // Older installations use the same availability filter with the workshop's own session.
+        if ($path === $workshopStock && $response['status'] === 404 && ($response['data']['code'] ?? '') === 'PGRST202') {
+            $path = $table;
+            $query['status'] = 'eq.available';
+            $response = rgInspectionSupabase($path, $actor['token'], $query);
+        }
+        if ($response['status'] !== 200 || !is_array($response['data'])) {
+            throw new RgcInspectionHttpError(503, 'No se pudo consultar el stock de vehículos.');
+        }
+        $page = $response['data'];
+        if (!$page) break;
+        array_push($vehicles, ...$page);
+        if ($id !== null) break;
+        $lastId = rgInspectionVehicleId(end($page)['id'] ?? null);
+        $cursor = 'gt.' . $lastId;
+        if (($query['id'] ?? null) === $cursor) throw new RgcInspectionHttpError(503, 'No se pudo completar la lectura del stock.');
+        $query['id'] = $cursor;
+    } while (true);
+    if ($id !== null && $vehicles && $actor['capabilities']['inspections_only']) {
+        // The stock RPC authorizes the selection but does not include the trim.
+        $detail = rgInspectionSupabase($table, $actor['token'], [
+            'select' => 'version', 'id' => 'eq.' . $id, 'status' => 'eq.available', 'limit' => '1',
+        ]);
+        if ($detail['status'] !== 200 || !is_array($detail['data'])) {
+            throw new RgcInspectionHttpError(503, 'No se pudo consultar la versión del vehículo.');
+        }
+        if (!$detail['data']) return [];
+        $vehicles[0]['version'] = $detail['data'][0]['version'] ?? null;
+    }
+    return $vehicles;
 }
 
 function rgInspectionRemoteVehicle(string $id, ?string $token = null): ?array

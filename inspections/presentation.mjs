@@ -1,8 +1,14 @@
 // Shared report presentation and public-data allowlist. No PDF generation or private table reads.
+import { inspectionModel } from './vehicle.mjs';
 const text = (value) => value == null ? '' : String(value);
 const number = (value) => value !== null && value !== '' && Number.isFinite(Number(value)) ? Number(value) : null;
 export const cleanText = (value) => text(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
 const pickText = (source, keys) => Object.fromEntries(keys.map((key) => [key, cleanText(source?.[key])]));
+export function formatInspectionVehicle(vehicle = {}) {
+  const brand = cleanText(vehicle.brand).trim();
+  return [brand, inspectionModel(vehicle.model, vehicle.version)].filter(Boolean).join(' ');
+}
+
 const safeUrl = (value) => { try { const url = new URL(value); return url.protocol === 'https:' ? url.href : ''; } catch { return ''; } };
 const safeSignature = (value, internal) => {
   if (!value || (!internal && value.consent_public !== true)) return null;

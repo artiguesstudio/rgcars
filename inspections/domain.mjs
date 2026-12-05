@@ -1,4 +1,5 @@
 import { CONFIG, deepFreeze } from './config.mjs';
+import { inspectionModel } from './vehicle.mjs';
 export { CONFIG };
 
 const RATINGS = ['B', 'R', 'M', 'NA'];
@@ -131,7 +132,10 @@ export function validateDocument(document, { final = false, allowNA = true, conf
     if (clean(document.owner?.email) && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(document.owner.email)) errors.push({ path: 'owner.email', message: 'Email inválido.' });
   }
   if (knownKeys(errors, document.vehicle ?? {}, ['brand', 'model', 'version', 'plate', 'km', 'year'], 'vehicle')) {
-    for (const key of ['brand', 'model', 'version', 'plate']) textField(errors, document.vehicle?.[key], `vehicle.${key}`, { required: final && ['brand', 'version', 'plate'].includes(key), max: 200 });
+    const vehicle = document.vehicle || {};
+    for (const key of ['brand', 'plate']) textField(errors, vehicle[key], `vehicle.${key}`, { required: final, max: 200 });
+    textField(errors, vehicle.model, 'vehicle.model', { required: final && !clean(vehicle.version), max: 401 });
+    textField(errors, vehicle.version, 'vehicle.version', { max: 200 });
     numericField(errors, document.vehicle?.km, 'vehicle.km', { required: final });
     numericField(errors, document.vehicle?.year, 'vehicle.year', { min: 1886, max: 2200 });
   }
@@ -164,12 +168,24 @@ export function validateDocument(document, { final = false, allowNA = true, conf
   return errors;
 }
 
+function stockIdentity(vehicle) {
+  const brand = clean(vehicle.brand);
+  const model = clean(vehicle.model);
+  const version = clean(vehicle.version);
+  let title = clean(vehicle.title);
+  const afterBrand = title.slice(brand.length);
+  if (brand && title.slice(0, brand.length).toLowerCase() === brand.toLowerCase() && (!afterBrand || /^\s/u.test(afterBrand))) {
+    title = afterBrand.trimStart();
+  }
+  return { brand, model: version ? inspectionModel(model || title, version) : title || model };
+}
+
 export function createDocument(vehicle = {}) {
   const optionalNumber = value => hasValue(value) && Number.isFinite(Number(value)) ? Number(value) : null;
   return {
     inspection_date: '', locality: 'Río Grande, Tierra del Fuego',
     owner: { name: '', phone: '', email: '' },
-    vehicle: { brand: clean(vehicle.brand), model: clean(vehicle.model), version: clean(vehicle.version || vehicle.model || vehicle.title), plate: clean(vehicle.plate), km: optionalNumber(vehicle.km), year: optionalNumber(vehicle.year) },
+    vehicle: { ...stockIdentity(vehicle), plate: clean(vehicle.plate), km: optionalNumber(vehicle.km), year: optionalNumber(vehicle.year) },
     inspector_name: '', show_inspector: false, observations: '', internal_notes: '',
     fitness: null, risk: null, verdict_reason: '',
     signature: { name: '', signed_at: '', consent_public: false, image_data_url: '' },

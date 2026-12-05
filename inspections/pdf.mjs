@@ -1,5 +1,5 @@
 // On-demand PDF generation for the backoffice.
-import { prepareInspectionReport, formatInspectionDate, itemDetails, ratingLabel, cleanText } from './presentation.mjs';
+import { prepareInspectionReport, formatInspectionDate, itemDetails, ratingLabel, cleanText, formatInspectionVehicle } from './presentation.mjs';
 export { prepareInspectionReport, formatInspectionDate, itemDetails, ratingLabel } from './presentation.mjs';
 
 let pdfLibrary;
@@ -83,7 +83,7 @@ export async function buildInspectionPdf(source, { internal = false, preview = f
     paragraph(title, { bold: true, size: 10, indent: 3, after: 6 });
   }
   header();
-  paragraph([report.vehicle.brand, report.vehicle.model, report.vehicle.version].filter(Boolean).join(' ') || 'Vehículo', { bold: true, size: 15, after: 3 });
+  paragraph(formatInspectionVehicle(report.vehicle) || 'Vehículo', { bold: true, size: 15, after: 3 });
   paragraph(`Dominio: ${report.vehicle.plate || '-'} | Año: ${report.vehicle.year || '-'} | Kilometraje: ${report.vehicle.km ?? '-'} km`);
   paragraph(`Localidad: ${report.locality || '-'} | Peritaje realizado el ${formatInspectionDate(report.inspection_date)}`);
   if (report.inspector_name) paragraph(`Perito: ${report.inspector_name}`);

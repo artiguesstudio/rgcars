@@ -8,6 +8,15 @@ window.RGAdminAccess = {
     restricted: false,
   },
   users: {
+    'taller@rgcars.com.ar': {
+      key: 'inspections_only',
+      label: 'Peritajes',
+      allowedViews: ['vehicles'],
+      landingView: 'vehicles',
+      canChangePassword: false,
+      restricted: true,
+      note: 'Elegí un vehículo para cargar su ficha de peritaje.',
+    },
     'ventas@rgcars.com.ar': {
       key: 'ventas',
       label: 'Ventas',

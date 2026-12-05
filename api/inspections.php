@@ -18,7 +18,10 @@ try {
         http_response_code(204);
         exit;
     }
-    if ($method === 'GET' && ($_GET['action'] ?? '') === 'evidence') rgInspectionServeEvidence(rgInspectionDatabase());
+    if ($method === 'GET' && ($_GET['action'] ?? '') === 'evidence') {
+        rgInspectionRequirePrivateEvidenceScope();
+        rgInspectionServeEvidence(rgInspectionDatabase());
+    }
     if ($method !== 'POST') throw new RgcInspectionHttpError(405, 'Método no permitido.');
     $multipart = str_starts_with(strtolower($_SERVER['CONTENT_TYPE'] ?? ''), 'multipart/form-data');
     $maxBody = $multipart ? RGC_INSPECTION_MAX_IMAGE_BYTES + 65536 : RGC_INSPECTION_MAX_JSON_BYTES;
@@ -63,17 +66,24 @@ try {
         if ($vehicle === null || !in_array($vehicle['status'] ?? '', ['available','incoming','reserved','sold'], true)) rgInspectionRespond(['data' => null]);
         $row = rgInspectionCurrent($db, $vehicleId);
         if ($row === null || ($row['scoring_snapshot']['score']['complete'] ?? false) !== true) rgInspectionRespond(['data' => null]);
-        rgInspectionRespond(['data' => rgInspectionPublicReport($row, rgInspectionEvidenceList($db, $row['id'], true))]);
+        rgInspectionRespond(['data' => rgInspectionPublicSummary($row)]);
     }
 
     $actor = rgInspectionAuthenticate($db);
     $caps = $actor['capabilities'];
     if ($action === 'capabilities') rgInspectionRespond(['data' => $caps]);
     if (!$caps['can_edit']) throw new RgcInspectionHttpError(403, 'Tu cuenta no tiene permiso para acceder a peritajes.');
+    if ($action === 'vehicles') rgInspectionRespond(['data' => rgInspectionStock($actor)]);
+    if ($action === 'vehicle') {
+        $vehicleId = rgInspectionVehicleId($body['vehicle_id'] ?? null);
+        $vehicle = rgInspectionStock($actor, $vehicleId)[0] ?? null;
+        if ($vehicle === null) throw new RgcInspectionHttpError(404, 'No se encontró el vehículo en el stock.');
+        rgInspectionRespond(['data' => $vehicle]);
+    }
     if ($action === 'list') rgInspectionRespond(['data' => rgInspectionList($db, rgInspectionVehicleId($body['vehicle_id'] ?? null))]);
     if ($action === 'create') {
         $vehicleId = rgInspectionVehicleId($body['vehicle_id'] ?? null);
-        $vehicle = rgInspectionRemoteVehicle($vehicleId, $actor['token']);
+        $vehicle = $caps['inspections_only'] ? (rgInspectionStock($actor, $vehicleId)[0] ?? null) : rgInspectionRemoteVehicle($vehicleId, $actor['token']);
         if ($vehicle === null) throw new RgcInspectionHttpError(404, 'No se encontró el vehículo.');
         rgInspectionRespond(['data' => rgInspectionFullRow($db, rgInspectionCreate($db, $actor, $vehicleId, $vehicle), $actor)]);
     }
