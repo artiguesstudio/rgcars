@@ -47,7 +47,7 @@ try {
   await tab.route('**/*', (route) => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
   await tab.goto(origin);
   const results = await tab.evaluate(async () => {
-    const { renderCommercialPiece } = await import('./admin/commercial-render.mjs');
+    const { commercialTemplateVersion, renderCommercialPiece } = await import('./admin/commercial-render.mjs');
     const photoUrl = '/imagenes/servicios/consignacion-stock.webp';
     const base = { title: 'Nissan Frontier Platinum 2.3 Bi-Turbo Diésel 4x4 Automática Edición Especial',
       detail: '2024 · 34.200 km · Automática', photoUrl, price: 'USD 29.950', downPayment: '$ 0' };
@@ -118,13 +118,31 @@ try {
       });
       return { width, height, jpgWidth: decoded.width, jpgHeight: decoded.height, mime: blob.type, pixelDifference, hash, dataUrl };
     };
+    const inspectAvailableArt = async (mode, format) => {
+      const { canvas } = await renderCommercialPiece({ ...base, kind: 'available', mode, format });
+      const file = `available-${mode}-${format}.svg`;
+      const url = `/admin/commercial-templates/${file}?v=${commercialTemplateVersion('available')}`;
+      const source = await (await fetch(url)).text();
+      const svg = new DOMParser().parseFromString(source, 'image/svg+xml');
+      const labels = svg.getElementById('available-commercial-labels')?.getAttribute('aria-label');
+      const included = svg.getElementById('available-own-benefits')?.getAttribute('aria-label') || '';
+      const yOffset = format === 'story' ? 500 : 0;
+      const raster = canvas.getContext('2d').getImageData(180, 1251 + yOffset, 720, 17).data;
+      let white = 0;
+      for (let i = 0; i < raster.length; i += 4) {
+        if (raster[i] > 205 && raster[i + 1] > 205 && raster[i + 2] > 205) white += 1;
+      }
+      return { file, labels, included, white };
+    };
     const results = {};
     for (const format of ['feed', 'story']) {
       const offer = { kind: 'available', format };
       const sold = { kind: 'sold', format, title: 'Ducati Multistrada V4 Rally', saleLabel: 'VENDIDA' };
       results[`${format}-own`] = await inspect({ ...offer, mode: 'own' });
+      results[`${format}-own`].fixedArt = await inspectAvailableArt('own', format);
       results[`${format}-own-checked`] = await inspect({ ...offer, mode: 'own', benefits: { service: true, rto: true } });
       results[`${format}-consignment`] = await inspect({ ...offer, mode: 'consignment' });
+      results[`${format}-consignment`].fixedArt = await inspectAvailableArt('consignment', format);
       results[`${format}-consignment-checked`] = await inspect({ ...offer, mode: 'consignment', benefits: { service: true, rto: true } });
       results[`${format}-sold-a`] = await inspect(sold);
       results[`${format}-sold-o`] = await inspect({ ...sold, saleLabel: 'VENDIDO' });
@@ -147,8 +165,18 @@ try {
     }
   }
   for (const format of ['feed', 'story']) {
-    assert.notEqual(results[`${format}-own`].hash, results[`${format}-own-checked`].hash);
+    assert.notEqual(results[`${format}-own`].hash, results[`${format}-consignment`].hash);
+    assert.equal(results[`${format}-own`].hash, results[`${format}-own-checked`].hash);
     assert.equal(results[`${format}-consignment`].hash, results[`${format}-consignment-checked`].hash);
+    const own = results[`${format}-own`].fixedArt;
+    const consignment = results[`${format}-consignment`].fixedArt;
+    assert.equal(own.file, `available-own-${format}.svg`);
+    assert.equal(consignment.file, `available-consignment-${format}.svg`);
+    assert.equal(own.labels, 'Precio final y Entrega mínima');
+    assert.equal(consignment.labels, own.labels);
+    assert.equal(own.included, 'Service al día y RTO vigente');
+    assert.equal(consignment.included, '');
+    assert.ok(own.white > 100 && consignment.white < 10, `${format}: visible own benefits in the export region`);
     assert.notEqual(results[`${format}-sold-a`].hash, results[`${format}-sold-o`].hash);
     assert.equal(results[`${format}-sold-a`].hash, results[`${format}-sold-with-offer`].hash);
     const { text, red, photoMask, changedSloganPixels, logo, headline, keyRing, photo, bundledFont } = results[`${format}-sold-a`].fixedArt;
@@ -160,6 +188,26 @@ try {
     assert.ok(logo && headline && keyRing && photo && bundledFont, `${format}: all fixed elements and the bundled font`);
   }
   assert.notEqual(results['story-own'].hash, results['story-crop'].hash);
+  const failureTab = await browser.newPage();
+  const requestedTemplates = [];
+  failureTab.on('request', request => {
+    const file = new URL(request.url()).pathname.split('/').at(-1);
+    if (file?.startsWith('available-')) requestedTemplates.push(file);
+  });
+  await failureTab.route('**/available-consignment-story.svg*', route => route.fulfill({ status: 404, body: '' }));
+  await failureTab.goto(origin);
+  const missing = await failureTab.evaluate(async () => {
+    const { renderCommercialPiece } = await import('./admin/commercial-render.mjs');
+    try {
+      await renderCommercialPiece({ kind: 'available', mode: 'consignment', format: 'story',
+        photoUrl: '/imagenes/servicios/consignacion-stock.webp', title: 'Chery Tiggo', price: '$ 23.900.000', downPayment: '$ 7.170.000' });
+      return '';
+    } catch (error) {
+      return error.message;
+    }
+  });
+  assert.match(missing, /available-consignment-story\.svg/);
+  assert.deepEqual(requestedTemplates, ['available-consignment-story.svg'], 'missing template must never load another mode');
   console.log(`Verificados ${Object.keys(results).length} JPG comerciales y sus vistas previas.`);
 } finally {
   await browser?.close();

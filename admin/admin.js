@@ -133,7 +133,7 @@ function canManageCommercialContent() {
 }
 
 function getCommercialContent() {
-  commercialContentModule ||= import('./commercial-content.mjs?v=20261207-vendidos').then(({ createCommercialContent }) =>
+  commercialContentModule ||= import('./commercial-content.mjs?v=20261207-portadas').then(({ createCommercialContent }) =>
     createCommercialContent({
       db: sb,
       config: window.RG,

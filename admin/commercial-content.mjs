@@ -9,8 +9,8 @@ import {
   soldCommercialVehicle,
   soldIdentity,
   validateSoldCommercialCopy,
-} from './commercial-domain.mjs?v=20261207-vendidos';
-import { commercialPhotoUrl, renderCommercialPiece } from './commercial-render.mjs?v=20261207-vendidos';
+} from './commercial-domain.mjs?v=20261207-portadas';
+import { commercialPhotoUrl, commercialTemplateVersion, renderCommercialPiece } from './commercial-render.mjs?v=20261207-portadas';
 
 const formats = [
   { id: 'feed', name: 'Feed', size: '1080 × 1350' },
@@ -257,7 +257,7 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
     const sale = soldIdentity(vehicle, draft.data.gender);
     const identity = draft.kind === 'sold' ? vehicle.name || vehicle.identityName : vehicle.identityName || vehicle.name;
     const detail = draft.kind === 'sold' ? '' : [
-      vehicle.year,
+      vehicle.year ? 'MOD. ' + vehicle.year : '',
       Number.isFinite(vehicle.km) ? new Intl.NumberFormat('es-AR').format(vehicle.km) + ' km' : '',
       session.row.transmission,
     ].filter(value => value !== null && value !== undefined && value !== '').join(' · ');
@@ -272,9 +272,8 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       saleLabel: sale?.label,
       photoUrl: selectedPhoto(session),
       crop: session.crops[format],
-      benefits: { rto: vehicle.rtoConfirmed, service: vehicle.serviceConfirmed },
     };
-    const signature = JSON.stringify(options);
+    const signature = JSON.stringify([session.id, commercialTemplateVersion(draft.kind), options]);
     let cached = session.pictures[format];
     if (cached?.signature !== signature) {
       cached = { signature, result: renderCommercialPiece(options) };
@@ -527,28 +526,34 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       validateText(session, piece.text, variant, vehicle);
       return [variant, piece];
     }));
-    if (key === 'post') {
-      const oldMode = postMode(session.draft.data);
-      const targetWork = copyWork(session, mode);
-      const saved = publicationCopy(session.draft.data, mode);
-      const proposal = Boolean(saved?.text || targetWork.edit != null);
-      const oldWork = copyWork(session, oldMode);
-      if (!await persist(session, publicationPatch(session.draft.data, mode, proposal ? saved || null : pieces.copy))) return;
-      if (oldMode !== mode) {
-        if (oldMode) session.otherCopyWork.set(oldMode, oldWork);
-        restoreCopyWork(session, targetWork);
-      }
-      if (proposal && valid()) session.proposals.set('copy', pieces.copy);
-      if (formVehicle?.id === session.id) modeInput.value = mode;
-      return;
-    }
-
     const additions = {};
     for (const variant of variants) {
       if (session.draft.data[variant]?.text || session.edits.has(variant)) session.proposals.set(variant, pieces[variant]);
       else additions[variant] = pieces[variant];
     }
     if (Object.keys(additions).length) await persist(session, additions);
+  }
+
+  async function preparePublication(session, { mode, valid }) {
+    await Promise.all(formats.map(({ id }) => picture(session, id, mode)));
+    return queueSave(session, async () => {
+      if (!valid() || !await fresh(session) || !valid()) return false;
+      // Reuse the rendered pieces if the catalogue did not change while they loaded.
+      await Promise.all(formats.map(({ id }) => picture(session, id, mode)));
+      if (!valid()) return false;
+      const draft = session.draft.data;
+      const oldMode = postMode(draft);
+      const oldWork = copyWork(session, oldMode);
+      const targetWork = copyWork(session, mode);
+      if ((draft.mode !== mode || draft.postMode !== mode)
+        && !await persist(session, publicationPatch(draft, mode, publicationCopy(draft, mode) || null))) return false;
+      if (oldMode !== mode) {
+        if (oldMode) session.otherCopyWork.set(oldMode, oldWork);
+        restoreCopyWork(session, targetWork);
+      }
+      if (formVehicle?.id === session.id) modeInput.value = mode;
+      return valid();
+    });
   }
 
   async function generate(session, key) {
@@ -564,18 +569,21 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
     request.valid = () => current(session) && session.requests.get(key) === request;
     session.requests.set(key, request);
     session.generationErrors.delete(key);
-    say(notice, key === 'post' ? 'Generando portadas y copy…' : 'Generando texto…');
+    say(notice, key === 'post' ? 'Generando portadas…' : 'Generando texto…');
     render(session);
+    let prepared = false;
     try {
       const ready = await queueSave(session, () => request.valid() && fresh(session));
       if (!ready || !request.valid()) return;
       request.revision = session.draft.revision;
       request.saleIdentity = saleIdentityKey(session);
       if (kind !== 'sold_copy' && !session.vehicle.offer.complete) throw new Error('Completá el precio final y la entrega mínima en la ficha.');
-      const response = await invokeGenerator(session, variants, kind, mode);
-      if (!request.valid()) return;
-      if (key === 'post') await Promise.all(formats.map(({ id }) => picture(session, id, mode)));
-      if (request.valid()) await queueSave(session, () => applyGeneration(session, key, request, response));
+      if (key === 'post') {
+        prepared = await preparePublication(session, request);
+      } else {
+        const response = await invokeGenerator(session, variants, kind, mode);
+        if (request.valid()) await queueSave(session, () => applyGeneration(session, key, request, response));
+      }
     } catch (error) {
       if (request.valid()) session.generationErrors.set(key, errorMessage(error));
     } finally {
@@ -585,6 +593,7 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
         render(session);
       }
     }
+    if (prepared && current(session) && session.mode === mode) void generate(session, 'copy');
   }
 
   function sessionFor(id, row, draft, tab) {

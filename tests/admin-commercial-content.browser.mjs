@@ -1,5 +1,6 @@
 // Run with Playwright installed, or set PLAYWRIGHT_MODULE_PATH to its index.mjs.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -10,14 +11,18 @@ const evidenceDir = process.env.COMMERCIAL_BROWSER_EVIDENCE;
 const baseline = process.argv.includes('--baseline');
 const soldBaseline = process.argv.includes('--sold-baseline');
 const soldOnly = process.argv.includes('--sold-only');
+const coversBaseline = process.argv.includes('--covers-baseline');
+const coversOnly = process.argv.includes('--covers-only');
+const testCovers = coversBaseline || coversOnly;
 if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
-const evidence = { simulated: true, baseline: baseline || soldBaseline, texts: {}, contrast: {}, artwork: {} };
+const evidence = { simulated: true, baseline: baseline || soldBaseline || coversBaseline, texts: {}, contrast: {}, artwork: {} };
 async function capture(page, name) {
   if (!evidenceDir) return;
   await page.screenshot({ path: path.join(evidenceDir, `${name}.png`), animations: 'disabled' });
 }
 async function saveEvidence() {
-  if (evidenceDir) await writeFile(path.join(evidenceDir, soldBaseline ? 'vendidos-antes-simulado.json'
+  if (evidenceDir) await writeFile(path.join(evidenceDir, coversBaseline ? 'portadas-antes-simulado.json'
+    : coversOnly ? 'portadas-despues-simulado.json' : soldBaseline ? 'vendidos-antes-simulado.json'
     : soldOnly ? 'vendidos-despues-simulado.json' : baseline ? 'evidencia-antes-simulada.json' : 'evidencia-despues-simulada.json'),
     JSON.stringify(evidence, null, 2) + '\n');
 }
@@ -37,6 +42,8 @@ const otherPhoto = '/imagenes/servicios/consignacion-stock.webp';
 const retryPath = '/imagenes/fixture-retry.webp';
 const ecoPhoto = '/imagenes/fixture-ecosport.webp';
 const savedEcoPhoto = process.env.COMMERCIAL_SOLD_FIXTURE_PHOTO;
+const coverPhotoPaths = ['/uploads/vehicles/fixture-tiggo/portada-1.jpg', '/uploads/vehicles/fixture-tiggo/portada-2.jpg'];
+const savedCoverPhotos = [process.env.COMMERCIAL_COVER_FIXTURE_PHOTO, process.env.COMMERCIAL_COVER_ALT_PHOTO];
 const oldSaleCopy = 'Este auto, Ford Eco Sport, ya está vendido.\n\nMirá las unidades disponibles en RG Cars TDF:\nhttps://rgcars.com.ar/#explorar-stock';
 const manualSaleCopy = 'Vendida la Duster! Gracias a quienes eligen RG Cars.\n\nConsultanos por otra camioneta o mirá el stock en https://rgcars.com.ar/#explorar-stock';
 const savedEcoCrops = { feed: { x: 0, y: -.3, zoom: 2.1 }, story: { x: 0, y: -.3, zoom: 2.1 } };
@@ -50,9 +57,10 @@ const initialRows = [
   { ...rowDefaults, id: ids.auto, title: 'Toyota Etios', brand: 'Toyota', model: 'Etios', version: null, category: 'auto',
     price: 16500000, minimum_down_payment: 4950000, engine: null, transmission: 'Manual (6 velocidades)',
     year: 2018, fuel_type: 'Nafta', color: 'Gris Plata', featured_equipment: [] },
-  { ...rowDefaults, id: ids.tiggo, title: 'Chery Tiggo', brand: 'Chery', model: 'Tiggo', category: 'camioneta',
-    price: 23900000, minimum_down_payment: 7170000, engine: null, transmission: 'Automática CVT',
-    year: 2025, fuel_type: 'Nafta', color: 'Gris Plata', featured_equipment: [] },
+  { ...rowDefaults, id: ids.tiggo, title: testCovers ? 'Chery Tiggo 4 Pro Luxury 1.5T CVT' : 'Chery Tiggo', brand: 'Chery', model: 'Tiggo',
+    category: 'camioneta', price: 23900000, minimum_down_payment: 7170000, engine: null, transmission: 'Automática CVT',
+    year: 2025, fuel_type: 'Nafta', color: 'Gris Plata', featured_equipment: [], km: testCovers ? null : rowDefaults.km,
+    images: testCovers ? coverPhotoPaths : rowDefaults.images },
   { ...rowDefaults, id: ids.moto, title: 'Honda CB 300F', brand: 'Honda', model: 'CB 300F', category: 'moto', price: null, minimum_down_payment: null },
   { ...rowDefaults, id: ids.pickup, title: 'Nissan Frontier Pro4X', brand: 'Nissan', model: 'Frontier', category: 'camioneta', images: [retryPath] },
   { ...rowDefaults, id: ids.historical, title: 'Unidad histórica', brand: 'Renault', model: 'Master', category: 'otro', status: 'sold', price: null, minimum_down_payment: null },
@@ -85,6 +93,14 @@ const server = createServer(async (request, response) => {
       response.writeHead(503).end();
       return;
     }
+    const coverPhotoIndex = coverPhotoPaths.indexOf(pathname);
+    if (coverPhotoIndex !== -1) {
+      const file = savedCoverPhotos[coverPhotoIndex];
+      const placeholder = coverPhotoIndex === 0 ? photo : otherPhoto;
+      const bytes = await readFile(file || path.join(root, placeholder));
+      response.writeHead(200, { 'Content-Type': file ? 'image/jpeg' : 'image/webp' }).end(bytes);
+      return;
+    }
     if (pathname === ecoPhoto && savedEcoPhoto) {
       response.writeHead(200, { 'Content-Type': 'image/webp' }).end(await readFile(savedEcoPhoto));
       return;
@@ -104,10 +120,10 @@ const playwright = process.env.PLAYWRIGHT_MODULE_PATH;
 const { chromium } = await import(playwright ? pathToFileURL(playwright).href : 'playwright');
 let browser;
 
-async function makePage(email, viewport = { width: 1366, height: 960 }) {
+async function makePage(email, viewport = { width: 1366, height: 960 }, { oldCoverDraft = false } = {}) {
   const context = await browser.newContext({ viewport, hasTouch: viewport.width < 500, serviceWorkers: 'block', acceptDownloads: true });
   await context.route('**/*', route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
-  await context.addInitScript(({ email, initialRows, baseline, saleSeeds }) => {
+  await context.addInitScript(({ email, initialRows, baseline, saleSeeds, oldCoverDraft }) => {
     const session = { auth: {}, access_token: 'fixture', user: { id: 'fixture-user', email } };
     const rows = structuredClone(initialRows);
     const drafts = [];
@@ -168,7 +184,16 @@ async function makePage(email, viewport = { width: 1366, height: 960 }) {
       return { data: structuredClone(draft || null), error: null };
     };
     const tiggo = rows.find(row => row.brand === 'Chery');
-    createDraft(tiggo).data.mode = 'own';
+    const tiggoDraft = createDraft(tiggo);
+    tiggoDraft.data.mode = 'own';
+    if (oldCoverDraft) {
+      tiggoDraft.data.photoUrl = tiggo.images[0];
+      tiggoDraft.data.crops = { feed: { x: 0, y: 0, zoom: 1 }, story: { x: 0, y: 0, zoom: 1 } };
+      tiggoDraft.data.copy = {
+        text: 'Mirá la Tiggo y conocé su caja CVT.\n\nPrecio final: $ 23.900.000\nEntrega mínima: $ 7.170.000\n\nEscribinos para coordinar una visita.',
+        kind: 'copy', offer: { currency: 'ARS', priceKey: '23900000', downPaymentKey: '7170000', modality: 'own', transferIncluded: false },
+      };
+    }
     const legacy = createDraft(rows.find(row => row.id === saleSeeds.ecoHistorical));
     legacy.sale_snapshot.category = 'auto';
     legacy.data = { copy: { version: 0, text: saleSeeds.oldSaleCopy }, artwork: 'pending',
@@ -249,7 +274,7 @@ async function makePage(email, viewport = { width: 1366, height: 960 }) {
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: async text => { window.fixture.clipboard = text; } },
     });
-  }, { email, initialRows, baseline, saleSeeds: { ecoHistorical: ids.ecoHistorical, manualCopy: ids.manualCopy,
+  }, { email, initialRows, baseline, oldCoverDraft, saleSeeds: { ecoHistorical: ids.ecoHistorical, manualCopy: ids.manualCopy,
     oldSaleCopy, manualSaleCopy, savedEcoCrops, ecoPhoto } });
   const page = await context.newPage();
   page.setDefaultTimeout(12000);
@@ -332,7 +357,7 @@ async function baselineFlow() {
   console.log('Versión anterior reproducida con respuestas simuladas: contraste, generación automática y propuesta sin Generar otra.');
 }
 
-async function compareSaleDownload(page, panel, format, id) {
+async function compareArtworkDownload(page, panel, format, id, { sold = false } = {}) {
   const height = format === 'feed' ? 1350 : 1920;
   const coordinates = [[45, 40], [540, 160], [410, Math.round(height * .38)], [620, Math.round(height * .64)], [760, height - 90]];
   const canvas = panel.locator(preview(format));
@@ -348,7 +373,7 @@ async function compareSaleDownload(page, panel, format, id) {
   const pending = page.waitForEvent('download');
   await panel.locator(`[data-cc-command="download"][data-value="${format}"]`).click();
   const file = await pending;
-  assert.match(file.suggestedFilename(), new RegExp(`-venta-${format}\\.jpg$`));
+  assert.match(file.suggestedFilename(), new RegExp(`-${sold ? 'venta-' : ''}${format}\\.jpg$`));
   const jpeg = await readFile(await file.path());
   assert.deepEqual([...jpeg.subarray(0, 3)], [0xff, 0xd8, 0xff]);
   const filename = evidenceDir && path.join(evidenceDir, `${id}-${format}.jpg`);
@@ -378,6 +403,7 @@ async function compareSaleDownload(page, panel, format, id) {
     await imageTab.close();
   }
   await busy(page);
+  return { bytes: jpeg, hash: createHash('sha256').update(jpeg).digest('hex') };
 }
 
 async function soldFlow() {
@@ -422,7 +448,7 @@ async function soldFlow() {
     assert.equal((await generatorCalls(page)).length, 0);
   }
   await capture(page, `${prefix}-placas-escritorio`);
-  for (const format of ['feed', 'story']) await compareSaleDownload(page, panel, format, prefix);
+  for (const format of ['feed', 'story']) await compareArtworkDownload(page, panel, format, prefix, { sold: true });
   await copy.getByRole('button', { name: 'Editar', exact: true }).scrollIntoViewIfNeeded();
   const actions = ['Editar', 'Regenerar copy', 'Copiar texto', 'Cerrar'];
   const desktopRatios = await captureContrast(panel, actions);
@@ -500,7 +526,7 @@ async function soldFlow() {
   assert.match(await draftText(copy), /\bvendida\b/i);
   evidence.texts.EcoSportNueva = { copy: await draftText(copy), snapshotCategory: newSale.sale_snapshot.category };
   await capture(page, 'despues-ecosport-nueva-placas-escritorio');
-  for (const format of ['feed', 'story']) await compareSaleDownload(page, panel, format, 'despues-ecosport-nueva');
+  for (const format of ['feed', 'story']) await compareArtworkDownload(page, panel, format, 'despues-ecosport-nueva', { sold: true });
   // A deliberate manual choice must survive both reopen and regeneration, also with a known category.
   await panel.locator('[data-cc-gender]').selectOption('VENDIDO');
   await mark('VENDIDO').waitFor();
@@ -539,6 +565,189 @@ async function soldFlow() {
   assert.deepEqual(mobile.errors, []);
   await saveEvidence();
   console.log('Ventas histórica y nueva de prueba verificadas; JPG abiertos fuera del backoffice y copy simulado comprobado en escritorio y celular.');
+}
+
+const coverModes = { own: 'Vehículo propio', consignment: 'En consignación' };
+const templateAsset = /\/commercial-templates\/available-(?:own|consignment)-(?:feed|story)\.svg$/;
+const templateBuild = '20261207-portadas';
+
+async function coverComparison(format, own, consigned, prefix) {
+  if (!evidenceDir) return;
+  const sheet = await browser.newPage({ viewport: { width: 1440, height: format === 'feed' ? 965 : 1295 } });
+  try {
+    const height = format === 'feed' ? 1350 : 1920;
+    const caption = (mode, original, asset, jpg) => `<figure><figcaption><strong>${mode}</strong><span>${original}</span><small>${asset}</small></figcaption><img alt="JPG descargado" src="data:image/jpeg;base64,${jpg.bytes.toString('base64')}"></figure>`;
+    await sheet.setContent(`<!doctype html><html lang="es"><meta charset="utf-8"><title>Comparación de portadas</title><style>
+      *{box-sizing:border-box}body{margin:0;padding:28px 40px;background:#eef1f5;color:#132034;font:15px system-ui,sans-serif}
+      h1{margin:0 0 5px;font-size:26px}header p{margin:0 0 17px;color:#40516c}
+      section{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}figure{margin:0;background:white;border:1px solid #d8dee7;border-radius:12px;padding:14px}
+      figcaption{display:grid;gap:3px;margin:0 0 10px}strong{font-size:18px}small{color:#40516c}img{display:block;width:100%;height:auto;border-radius:6px}
+    </style><header><h1>Chery Tiggo 4 Pro Luxury 1.5T CVT · ${format === 'feed' ? 'Feed' : 'Historia'}</h1><p>1080 × ${height} · Misma foto, encuadre, precio y entrega mínima · ${prefix === 'antes' ? 'Antes del arreglo' : 'Después del arreglo'}</p></header><section>${caption('Vehículo propio', 'Fuente portada-feed.svg', `available-own-${format}.svg`, own)}${caption('En consignación', 'Fuente portada-feed-consignacion.svg', `available-consignment-${format}.svg`, consigned)}</section></html>`);
+    await sheet.locator('img').evaluateAll(images => Promise.all(images.map(image => image.decode())));
+    await sheet.screenshot({ path: path.join(evidenceDir, `${prefix}-tiggo-comparativa-${format}.png`), fullPage: true });
+  } finally {
+    await sheet.close();
+  }
+}
+
+async function coverFlow() {
+  const { page, errors } = await makePage('ventas@rgcars.com.ar', undefined, { oldCoverDraft: true });
+  const resourceRequests = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (templateAsset.test(url.pathname)) resourceRequests.push(url.pathname + url.search);
+  });
+  const panel = page.locator(panelSelector);
+  const copy = card(panel, 'Copy de la publicación');
+  const select = panel.locator('[data-cc-modal-mode]');
+  const generate = panel.locator('[data-cc-command="generate-post"]');
+  const title = 'Chery Tiggo 4 Pro Luxury 1.5T CVT';
+  const fixtureState = () => page.evaluate(id => window.fixture.drafts.find(draft => draft.vehicle_id === id).data, ids.tiggo);
+  const visibleMode = mode => panel.locator('.cc-offer').filter({ hasText: 'Piezas generadas' }).filter({ hasText: coverModes[mode] });
+  const previews = () => Promise.all(['feed', 'story'].map(format => panel.locator(preview(format)).waitFor()));
+  const waitPost = async mode => {
+    await visibleMode(mode).waitFor();
+    await previews();
+  };
+  const waitForCall = async count => {
+    await page.waitForFunction(count => window.fixture.calls.filter(call => call.name === 'vehicle-commercial-content').length >= count, count);
+    assert.equal((await generatorCalls(page)).length, count);
+  };
+  const copyCount = async () => (await generatorCalls(page)).length;
+  const opens = [];
+  const eachMode = [];
+  const clicks = [];
+  const comparisons = {};
+  const prefix = coversBaseline ? 'antes' : 'despues';
+  const open = async () => {
+    const count = await copyCount();
+    await stockContent(page, ids.tiggo).click();
+    await panel.getByText(title, { exact: true }).waitFor();
+    await generate.waitFor();
+    await waitPost('own');
+    assert.equal(await select.inputValue(), 'own');
+    assert.equal(await copyCount(), count);
+    opens.push({ ownPreselected: true, edgeCopyCalls: 0 });
+  };
+  const pick = async mode => {
+    const count = await copyCount();
+    await select.selectOption(mode);
+    assert.equal(await copyCount(), count);
+    clicks.push({ action: 'Cambiar modalidad', mode, edgeCopyCalls: 0 });
+  };
+  const downloadAction = async (mode, format, id) => {
+    const count = await copyCount();
+    const result = await compareArtworkDownload(page, panel, format, id);
+    assert.equal(await copyCount(), count);
+    clicks.push({ action: 'Descargar JPG', mode, format, edgeCopyCalls: 0 });
+    return result;
+  };
+
+  await open();
+  await capture(page, `${prefix}-tiggo-borrador-reabierto`);
+  const initial = await fixtureState();
+  assert.equal(initial.postMode, undefined, 'La simulación abrió un borrador anterior al campo postMode.');
+  const crops = initial.crops;
+  const photo = initial.photoUrl;
+  for (const [index, mode] of ['own', 'consignment', 'own'].entries()) {
+    if (await select.inputValue() !== mode) {
+      await pick(mode);
+      const stale = panel.locator('[data-cc-command="download"]');
+      assert.equal(await stale.evaluateAll(nodes => nodes.some(node => !node.disabled && node.getClientRects().length)), false);
+    }
+    const count = await copyCount();
+    await generate.click();
+    await waitForCall(count + 1);
+    await waitPost(mode);
+    const called = (await generatorCalls(page)).at(-1);
+    assert.equal(called.kind, 'copy');
+    assert.equal(called.mode, mode);
+    clicks.push({ action: 'Generar', mode, edgeCopyCalls: 1, edgeKind: called.kind });
+    const pendingText = copy.locator('.cc-proposal');
+    const iteration = `${prefix}-tiggo-${index + 1}-${mode}`;
+    await capture(page, `${iteration}-modal`);
+    const exportResults = {};
+    for (const format of ['feed', 'story']) exportResults[format] = await downloadAction(mode, format, iteration);
+    const draft = await fixtureState();
+    assert.deepEqual(draft.crops, crops);
+    assert.equal(draft.photoUrl, photo);
+    assert.equal((await copy.locator(':scope > .cc-text').innerText()).includes('$ 23.900.000'), true);
+    assert.equal((await copy.locator(':scope > .cc-text').innerText()).includes('$ 7.170.000'), true);
+    if (mode === 'consignment') assert.doesNotMatch(await copy.locator(':scope > .cc-text').innerText(), /\b(?:RTO|service|cuotas)\b/i);
+    eachMode.push({ mode, photo, crops, price: '$ 23.900.000', downPayment: '$ 7.170.000',
+      jpg: Object.fromEntries(Object.entries(exportResults).map(([format, result]) => [format, result.hash])),
+      generatedResources: resourceRequests.slice() });
+    comparisons[mode] = exportResults;
+    if (await pendingText.count()) await pendingText.getByRole('button', { name: 'Conservar texto anterior', exact: true }).click();
+  }
+  for (const format of ['feed', 'story']) {
+    assert.equal(eachMode[0].jpg[format], eachMode[2].jpg[format]);
+    assert[coversBaseline ? 'equal' : 'notEqual'](eachMode[0].jpg[format], eachMode[1].jpg[format]);
+    await coverComparison(format, comparisons.own[format], comparisons.consignment[format], prefix);
+  }
+  for (const mode of ['own', 'consignment']) for (const format of ['feed', 'story']) {
+    const filename = `/admin/commercial-templates/available-${mode}-${format}.svg`;
+    assert.ok(resourceRequests.some(resource => coversBaseline ? resource === filename : resource === `${filename}?v=${templateBuild}`), filename);
+  }
+  const timing = await page.evaluate(() => performance.getEntriesByType('resource').filter(entry => /available-(?:own|consignment)-(?:feed|story)\.svg/.test(entry.name))
+    .map(entry => ({ path: new URL(entry.name).pathname, version: new URL(entry.name).searchParams.get('v'), initiator: entry.initiatorType })));
+  assert.equal(new Set(timing.map(row => row.path)).size, 4);
+  await panel.getByRole('button', { name: 'Cerrar', exact: true }).click();
+  await open();
+
+  if (!coversBaseline) {
+    await pick('consignment');
+    await page.evaluate(() => { window.fixture.failGenerator = true; });
+    let count = await copyCount();
+    await generate.click();
+    await waitForCall(count + 1);
+    await panel.getByText('Falla controlada del generador', { exact: true }).waitFor();
+    await waitPost('consignment');
+    await capture(page, 'despues-tiggo-falla-copy-con-portadas-descargables');
+    for (const format of ['feed', 'story']) {
+      const artDespiteFailure = await downloadAction('consignment', format, 'despues-tiggo-falla-copy');
+      assert.equal(artDespiteFailure.hash, eachMode[1].jpg[format]);
+    }
+    count = await copyCount();
+    await panel.locator('[data-cc-crop-panel="story"] summary').click();
+    await panel.locator('[data-cc-format="story"][data-cc-crop="zoom"]').press('ArrowRight');
+    await page.waitForFunction(id => window.fixture.drafts.find(draft => draft.vehicle_id === id)?.data.crops?.story.zoom > 1, ids.tiggo);
+    await busy(page);
+    await waitPost('consignment');
+    assert.equal(await copyCount(), count);
+    clicks.push({ action: 'Reencuadrar historia', mode: 'consignment', edgeCopyCalls: 0 });
+    const cropped = await downloadAction('consignment', 'story', 'despues-tiggo-reencuadre');
+    assert.notEqual(cropped.hash, eachMode[1].jpg.story, 'El encuadre debe cambiar la foto visible en el JPG de historia.');
+    const untouchedFeed = await downloadAction('consignment', 'feed', 'despues-tiggo-reencuadre');
+    assert.equal(untouchedFeed.hash, eachMode[1].jpg.feed);
+    count = await copyCount();
+    await panel.getByRole('button', { name: 'Reintentar', exact: true }).click();
+    await waitForCall(count + 1);
+    await copy.locator('.cc-proposal').waitFor();
+    clicks.push({ action: 'Reintentar copy', mode: 'consignment', edgeCopyCalls: 1, edgeKind: 'copy' });
+    const afterRetry = await downloadAction('consignment', 'story', 'despues-tiggo-reintento-copy');
+    assert.equal(afterRetry.hash, cropped.hash);
+
+    const missing = await makePage('ventas@rgcars.com.ar', undefined, { oldCoverDraft: true });
+    await missing.context.route(/\/commercial-templates\/available-consignment-story\.svg(?:\?|$)/,
+      route => route.fulfill({ status: 404, body: 'Plantilla faltante de la prueba' }));
+    const missingPanel = missing.page.locator(panelSelector);
+    await stockContent(missing.page, ids.tiggo).click();
+    await missingPanel.locator('[data-cc-modal-mode]').selectOption('consignment');
+    await missingPanel.locator('[data-cc-command="generate-post"]').click();
+    await missingPanel.getByText(/available-consignment-story\.svg/).waitFor();
+    assert.equal((await generatorCalls(missing.page)).length, 0, 'Un fallo local de arte no llama al proveedor de copy');
+    assert.equal(await missingPanel.locator('[data-cc-command="download"]').evaluateAll(nodes => nodes.some(node =>
+      !node.disabled && node.getClientRects().length)), false);
+    await capture(missing.page, 'despues-tiggo-mensaje-plantilla-faltante');
+    clicks.push({ action: 'Generar con SVG faltante', mode: 'consignment', resource: 'available-consignment-story.svg', edgeCopyCalls: 0 });
+    assert.deepEqual(missing.errors, []);
+  }
+  assert.deepEqual(errors, []);
+  evidence.artwork.coverFlow = { title, fixturePhoto: Boolean(savedCoverPhotos[0]), opens, modes: eachMode, clicks, resourceRequests, timing };
+  await saveEvidence();
+  console.log(coversBaseline ? 'Versión anterior reproducida: cuatro SVG con rutas distintas y JPG iguales.'
+    : 'Portadas y descargas por modalidad verificadas, con copia independiente y controles de caché.');
 }
 
 async function correctedFlow() {
@@ -914,7 +1123,8 @@ async function correctedFlow() {
 
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined) });
-  if (soldBaseline || soldOnly) await soldFlow();
+  if (testCovers) await coverFlow();
+  else if (soldBaseline || soldOnly) await soldFlow();
   else if (baseline) await baselineFlow();
   else {
     await correctedFlow();

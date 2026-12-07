@@ -152,8 +152,6 @@ export function commercialVehicle(row = {}, options = {}) {
     year: row.year == null || row.year === '' ? null : Number(row.year),
     km: row.km == null || row.km === '' ? null : Number(row.km),
     images: Array.isArray(row.images) ? row.images.filter((url) => typeof url === 'string' && url.trim()) : [],
-    rtoConfirmed: modality === 'own' && (row.rto_current === true || row.rto_vigente === true),
-    serviceConfirmed: modality === 'own' && (row.service_current === true || row.service_al_dia === true),
     facts: verifiedFacts(row),
     offer: commercialOffer(row, { modality }),
   };

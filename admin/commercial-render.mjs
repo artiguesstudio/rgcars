@@ -5,6 +5,11 @@ const PHOTO_SIZE_LIMIT = 20 * 1024 * 1024;
 const PHOTO_CACHE_SIZE = 8;
 const WIDTH = 1080;
 const HEIGHTS = { feed: 1350, story: 1920 };
+const TEMPLATE_VERSIONS = { available: '20261207-portadas', sold: '20261207-vendidos' };
+const AVAILABLE_AMOUNTS = {
+  own: { y: 1217.89, size: 72 },
+  consignment: { y: 1242.71, size: 83.17 },
+};
 const FONTS = {
   heading: 'Impact, "RG Cars Anton", sans-serif',
   condensed: '"RG Cars Bebas", sans-serif',
@@ -61,13 +66,18 @@ async function decodeImage(src) {
   return image;
 }
 
-function loadTemplate(file) {
-  return cached(loadedAssets, file, async () => {
+export function commercialTemplateVersion(kind) {
+  return TEMPLATE_VERSIONS[kind];
+}
+
+function loadTemplate(kind, file) {
+  const url = new URL(file, TEMPLATE_DIRECTORY);
+  url.searchParams.set('v', commercialTemplateVersion(kind));
+  return cached(loadedAssets, url.href, async () => {
     try {
-      const url = new URL(file, TEMPLATE_DIRECTORY);
-      if (/^sold-(feed|story)\.svg$/.test(file)) url.searchParams.set('v', '20261207-vendidos');
       return await decodeImage(url.href);
     } catch {
+      if (kind === 'available') throw new Error(`No se pudo cargar la plantilla ${file}. Reintentá cuando esté publicada.`);
       throw new Error('No se pudo cargar la plantilla comercial. Reintentá.');
     }
   });
@@ -199,7 +209,7 @@ function titleLines(ctx, title, width) {
 }
 
 function drawAvailable(ctx, image, template, data) {
-  const { title, detail, price, downPayment, mode, format, crop, benefits } = data;
+  const { title, detail, price, downPayment, mode, format, crop } = data;
   const story = format === 'story';
   const headingOffset = story ? 75 : 0;
   const priceOffset = story ? 500 : 0;
@@ -209,28 +219,39 @@ function drawAvailable(ctx, image, template, data) {
   ctx.drawImage(template, 0, 0, WIDTH, HEIGHTS[format]);
 
   const lines = titleLines(ctx, title, 930);
-  const headline = { x: 76, width: 930, font: FONTS.heading, color: '#f8f8f8' };
+  const headline = { x: 76.44, width: 930, font: FONTS.heading, color: '#fff' };
   if (lines.length === 2) {
-    fittedLine(ctx, lines[0], { ...headline, y: 177 + headingOffset, size: 76 });
-    fittedLine(ctx, lines[1], { ...headline, y: 255 + headingOffset, size: 76 });
+    fittedLine(ctx, lines[0], { ...headline, y: 151 + headingOffset, size: 72 });
+    fittedLine(ctx, lines[1], { ...headline, y: 224 + headingOffset, size: 72 });
   } else {
-    fittedLine(ctx, lines[0], { ...headline, y: 223 + headingOffset, size: 125 });
+    fittedLine(ctx, lines[0], { ...headline, y: 215.97 + headingOffset, size: 130 });
   }
-  fittedLine(ctx, detail, { x: 76, y: 296 + headingOffset, width: 925, size: 34,
-    font: FONTS.heading, color: '#f8f8f8' });
+  drawAvailableDetail(ctx, detail, 272.53 + headingOffset);
 
-  const labels = { width: 425, size: 36, align: 'center', font: FONTS.condensed, color: '#fff' };
-  const checked = mode === 'own'
-    ? [benefits?.service === true && 'Service al día', benefits?.rto === true && 'RTO vigente'].filter(Boolean)
-    : [];
-  const labelY = (checked.length ? 1149 : 1160) + priceOffset;
-  const moneyY = (checked.length ? 1223 : 1241) + priceOffset;
-  fittedLine(ctx, 'Precio final', { ...labels, x: 282, y: labelY });
-  fittedLine(ctx, 'Entrega mínima', { ...labels, x: 798, y: labelY });
-  const money = { ...labels, y: moneyY, size: checked.length ? 76 : 84 };
-  fittedLine(ctx, price, { ...money, x: 282 });
-  fittedLine(ctx, downPayment, { ...money, x: 798, color: '#f12c35' });
-  fittedLine(ctx, checked.join(' · '), { ...labels, x: 540, y: 1268 + priceOffset, width: 910, size: 30 });
+  const { y, size } = AVAILABLE_AMOUNTS[mode];
+  const money = { y: y + priceOffset, size, width: 450, align: 'center', font: FONTS.condensed, color: '#fff' };
+  fittedLine(ctx, price, { ...money, x: 285.1 });
+  fittedLine(ctx, downPayment, { ...money, x: 795.1, color: '#e42226' });
+}
+
+function drawAvailableDetail(ctx, detail, y) {
+  if (!detail) return;
+  const segments = detail.split(/( · )/);
+  ctx.save();
+  ctx.translate(76.44, y);
+  setFont(ctx, FONTS.heading, 38, 400);
+  const segmentWidths = segments.map(segment => ctx.measureText(segment).width);
+  const width = segmentWidths.reduce((total, next) => total + next, 0);
+  ctx.scale(Math.min(1, 925 / width), 1);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  let x = 0;
+  for (const [index, segment] of segments.entries()) {
+    ctx.fillStyle = segment === ' · ' ? '#f00' : '#fff';
+    ctx.fillText(segment, x, 0);
+    x += segmentWidths[index];
+  }
+  ctx.restore();
 }
 
 function drawSold(ctx, image, template, { title, saleLabel, format, crop }) {
@@ -291,7 +312,7 @@ export async function renderCommercialPiece(options) {
   }
 
   const file = kind === 'sold' ? `sold-${format}.svg` : `available-${mode}-${format}.svg`;
-  const [image, template] = await Promise.all([loadCommercialPhoto(photoUrl), loadTemplate(file), loadFonts()]);
+  const [image, template] = await Promise.all([loadCommercialPhoto(photoUrl), loadTemplate(kind, file), loadFonts()]);
   const canvas = document.createElement('canvas');
   canvas.width = WIDTH;
   canvas.height = HEIGHTS[format];
