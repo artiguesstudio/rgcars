@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   commercialOffer, commercialVehicle, composeCommercialPieces, composeSoldCommercialProposal,
-  correctCommercialDraft, createCommercialDraft, makeSoldCopy, planCommercialContent,
-  reconcileCommercialDraft, soldIdentity, validateSoldCommercialCopy,
+  correctCommercialDraft, createCommercialDraft, legacySoldCopy, makeAutomaticSoldDraft, makeSoldCopy, planCommercialContent,
+  reconcileCommercialDraft, soldCommercialVehicle, soldIdentity, validateSoldCommercialCopy,
 } from '../admin/commercial-domain.mjs';
 import { createCommercialContentHandler } from '../supabase/functions/vehicle-commercial-content/handler.mjs';
 
@@ -41,7 +41,13 @@ const soldRow = {
   price: 1000, finance_note: 'PRIVATE_FINANCE',
 };
 const firstSaleProposal = 'Se cerró la venta de la Toyota Hilux: esta camioneta ya está vendida. Para elegir otra unidad, consultá el stock disponible de RG Cars.';
-const secondSaleProposal = 'Esta camioneta, la Toyota Hilux, quedó vendida. Si estás buscando tu próximo vehículo, encontrá las alternativas disponibles en nuestro stock.';
+const secondSaleProposal = 'Te gustó la Toyota Hilux? Ya tiene dueño.\n\nSi estás buscando una camioneta, escribinos y contanos cuál tenés en mente.';
+const ecoSnapshot = {
+  id, status: 'sold', title: 'Ford Eco Sport S 1.5L', brand: 'Ford', model: 'Eco Sport', category: 'auto',
+  images: ['https://images.example/snapshot.jpg'],
+};
+const ecoCatalog = { ...ecoSnapshot, title: 'Nombre corregido en stock', category: 'camioneta', images: ['https://images.example/new.jpg'] };
+const ecoLegacyText = 'Este auto, Ford Eco Sport, ya está vendido.\n\nMirá las unidades disponibles en RG Cars TDF:\nhttps://rgcars.com.ar/#explorar-stock';
 
 test('exact offers distinguish loaded zero from absence and preserve decimal/currency labels', () => {
   const offer = commercialOffer({ price: '12345678901234567890.25', minimum_down_payment: 0, currency: 'USD' });
@@ -114,35 +120,96 @@ test('offer updates preserve edited prose and highlight editable conflicts even 
   assert.ok(reconcileCommercialDraft(draft, available('own', { price: null })).issues.length);
 });
 
-test('sold automatic copy stays deterministic while editorial alternatives use the immutable identity', () => {
-  for (const [category, title, label, noun] of [
-    ['auto', 'Ford Fiesta', 'VENDIDO', 'Este auto'],
-    ['motocicleta', 'Honda Wave', 'VENDIDA', 'Esta moto'],
-    ['pick-up', 'Toyota Hilux', 'VENDIDA', 'Esta camioneta'],
+test('sold grammar uses the specific catalog classification, the sale images and any explicit manual choice', () => {
+  for (const [category, expectedLabel, expectedNoun] of [
+    ['auto', 'VENDIDO', 'auto'],
+    ['sedán', 'VENDIDO', 'auto'],
+    ['motocicleta', 'VENDIDA', 'moto'],
+    ['pick-up', 'VENDIDA', 'camioneta'],
+    ['pick_up', 'VENDIDA', 'camioneta'],
+    ['S.U.V.', 'VENDIDA', 'camioneta'],
+    ['SUV', 'VENDIDA', 'camioneta'],
+    ['camioneta', 'VENDIDA', 'camioneta'],
   ]) {
-    const vehicle = commercialVehicle({ ...stock, category, brand: null, model: null, version: null, title, status: 'sold', price: null, minimum_down_payment: null });
-    assert.equal(soldIdentity(vehicle, 'VENDIDO').label, label);
-    const copy = makeSoldCopy(vehicle, 'VENDIDO');
-    assert.equal(makeSoldCopy(vehicle, 'VENDIDO', undefined, 1), copy);
-    assert.match(copy, new RegExp(`^${noun}, ${title}, ya está ${label.toLowerCase()}`));
-    assert.match(copy, /https:\/\/rgcars\.com\.ar\/index\.html#explorar-stock$/);
-    assert.doesNotMatch(copy, /\$|cuotas|entrega|comprador/i);
+    const sale = soldIdentity({ category });
+    assert.equal(sale.label, expectedLabel);
+    assert.equal(sale.noun, expectedNoun);
   }
-  const unknown = commercialVehicle({ ...stock, category: 'otro', status: 'sold' });
-  assert.equal(soldIdentity(unknown), null);
-  assert.equal(makeSoldCopy(unknown), '');
-  assert.match(makeSoldCopy(unknown, 'VENDIDA'), /^Esta unidad, Toyota Etios, ya está vendida\./);
-  assert.ok(validateSoldCommercialCopy('Ya está vendido. Precio final $ 12.').length);
+  const recovered = soldCommercialVehicle(ecoSnapshot, ecoCatalog);
+  assert.equal(soldIdentity(recovered).label, 'VENDIDA');
+  assert.equal(recovered.identityName, 'Ford Eco Sport');
+  assert.deepEqual(recovered.images, ecoSnapshot.images);
+  assert.equal(soldIdentity(soldCommercialVehicle({ ...ecoSnapshot, category: 'SUV' }, { category: 'auto' })).label, 'VENDIDA');
+  assert.equal(soldIdentity({ category: 'auto', vehicle_type: 'auto', body_type: 'SUV' }).label, 'VENDIDA');
+  assert.equal(soldIdentity({ category: 'otro', model: 'EcoSport' }), null, 'Never infer category from the model');
+  assert.deepEqual(soldIdentity(recovered, 'VENDIDO'), { label: 'VENDIDO', gender: 'masculine', noun: 'vehículo', article: 'Este' });
+  assert.deepEqual(soldIdentity({ category: 'auto' }, 'VENDIDA'), { label: 'VENDIDA', gender: 'feminine', noun: 'unidad', article: 'Esta' });
+});
+
+test('legacy copy matcher requires exact previous output and preserves manual copy', () => {
+  const link = 'https://rgcars.com.ar/#explorar-stock';
+  assert.equal(legacySoldCopy(ecoLegacyText, ecoSnapshot, link), true);
+  assert.equal(legacySoldCopy(ecoLegacyText.replace('Mirá las unidades disponibles en RG Cars TDF:', 'Encontrá tu próxima unidad entre las disponibles de RG Cars TDF:'), ecoSnapshot), true);
+  assert.equal(legacySoldCopy(ecoLegacyText.replace('ya está vendido.', 'ya está vendido. Gracias!'), ecoSnapshot, link), false);
+  assert.equal(legacySoldCopy(ecoLegacyText.replace('Ford Eco Sport', 'mi Ford Eco Sport'), ecoSnapshot, link), false);
+  assert.equal(legacySoldCopy(ecoLegacyText, ecoCatalog, link), false, 'The legacy match uses the original snapshot category');
+  const unknownLegacy = 'Esta unidad, Ford Eco Sport, ya está vendida.\n\nMirá las unidades disponibles en RG Cars TDF:\n' + link;
+  assert.equal(legacySoldCopy(unknownLegacy, { ...ecoSnapshot, category: 'otro' }, link, 'VENDIDA'), true);
+});
+
+test('automatic sales copy stays deterministic, natural and marked with an origin', () => {
+  for (const [category, title, opening, gender] of [
+    ['auto', 'Ford Fiesta', 'Vendido el', 'masculine'],
+    ['motocicleta', 'Honda Wave', 'Vendida la', 'feminine'],
+    ['pick-up', 'Toyota Hilux', 'Vendida la', 'feminine'],
+  ]) {
+    const vehicle = commercialVehicle({ ...stock, category, brand: null, model: null, version: null, title, status: 'sold' });
+    const draft = makeAutomaticSoldDraft(vehicle);
+    assert.deepEqual(draft, makeAutomaticSoldDraft(vehicle));
+    assert.equal(draft.origin, 'automatic_sold');
+    assert.equal(draft.gender, gender);
+    assert.equal(draft.text, makeSoldCopy(vehicle));
+    assert.match(draft.text, new RegExp(`^${opening} ${title}!`));
+    assert.match(draft.text, /https:\/\/rgcars\.com\.ar\/index\.html#explorar-stock$/);
+    assert.doesNotMatch(draft.text, /¿|¡|\$|cuotas|entrega|comprador/i);
+  }
+  assert.equal(makeSoldCopy({ ...stock, category: 'otro', status: 'sold' }), '');
+  assert.match(makeSoldCopy(soldCommercialVehicle(ecoSnapshot, ecoCatalog)), /^Vendida la Eco Sport!/);
+});
+
+test('editorial sale variations allow neutral confirmation, reject contradiction and retain concordance', () => {
   const first = composeSoldCommercialProposal(soldRow, null, { copy: { text: firstSaleProposal } });
   assert.equal(first.copy.kind, 'sold_copy');
+  assert.equal(first.copy.origin, 'editorial_sold');
+  assert.equal(first.copy.gender, 'feminine');
   assert.match(first.copy.text, /Toyota Hilux.+vendida/);
   const second = composeSoldCommercialProposal(soldRow, null, { copy: { text: secondSaleProposal } }, { previous: first.copy });
   assert.notEqual(first.copy.text, second.copy.text);
+  assert.match(second.copy.text, /Ya tiene dueño/);
   assert.throws(() => composeSoldCommercialProposal(soldRow, null, { copy: { text: firstSaleProposal } }, { current: first.copy }), /repite/);
-  assert.throws(() => composeSoldCommercialProposal(soldRow, null, { copy: { text: firstSaleProposal.replace('vendida', 'vendido') } }), /concordancia/);
+  for (const text of [
+    firstSaleProposal.replace('vendida', 'vendido'),
+    secondSaleProposal.replace('la Toyota Hilux', 'el Toyota Hilux'),
+    'La Toyota Hilux, esta moto, ya se vendió. Consultá el stock.',
+  ]) {
+    assert.throws(() => composeSoldCommercialProposal(soldRow, null, { copy: { text } }), /concordancia/);
+  }
+  for (const text of [
+    'Gracias por mirar la Toyota Hilux. Consultá el stock.',
+    'La Toyota Hilux se vendió, pero sigue disponible. Consultá el stock.',
+    'La Toyota Hilux se vendió. Escribinos.',
+    '¡La Toyota Hilux se vendió! Consultá el stock.',
+    'La Toyota Hilux se vendió. Consultá el stock 🚗.',
+  ]) {
+    assert.throws(() => composeSoldCommercialProposal(soldRow, null, { copy: { text } }), /comunicar la venta/);
+  }
+  assert.ok(validateSoldCommercialCopy('Ya está vendido. Precio final $ 12.').length);
+  assert.ok(validateSoldCommercialCopy('Te avisamos que entregamos la Hilux.').length);
+  const conciseManual = 'La Toyota Hilux se vendió. Gracias!';
+  assert.deepEqual(validateSoldCommercialCopy(conciseManual, { vehicle: soldRow }), []);
 });
 
-function edgeTest({ mode = 'own', allowed = true, provider = true, vehicle = stock, sold, outputs = [{ A: sampleA, B: sampleB, copy: sampleCopy }], model } = {}) {
+function edgeTest({ mode = 'own', allowed = true, provider = true, vehicle = stock, sold, soldCatalog = sold, gender, outputs = [{ A: sampleA, B: sampleB, copy: sampleCopy }], model } = {}) {
   const requests = [];
   const logs = [];
   const env = { SUPABASE_URL: 'https://database.example', SUPABASE_ANON_KEY: 'fixture-anon' };
@@ -155,11 +222,11 @@ function edgeTest({ mode = 'own', allowed = true, provider = true, vehicle = sto
     if (url.endsWith('/auth/v1/user')) return Response.json({ id: 'fixture-user' });
     if (url.endsWith('/rpc/rg_commercial_read')) return allowed
       ? Response.json({
-        id: draftId, vehicle_id: id, kind: sold ? 'sold' : 'available', revision: 4, data: { mode },
+        id: draftId, vehicle_id: id, kind: sold ? 'sold' : 'available', revision: 4, data: { mode, gender },
         sale_snapshot: sold || null,
       })
       : Response.json({}, { status: 403 });
-    if (url.includes('/rest/v1/vehicles?')) return Response.json([vehicle]);
+    if (url.includes('/rest/v1/vehicles?')) return Response.json([sold ? soldCatalog : vehicle]);
     if (url === 'https://api.openai.com/v1/chat/completions') {
       const output = outputs[Math.min(sent++, outputs.length - 1)];
       if (output instanceof Response) return output;
@@ -309,10 +376,57 @@ test('sold regeneration uses the sold operation snapshot and the same retryable 
   assert.equal(nextResponse.status, 200, JSON.stringify(next));
   assert.notEqual(first.pieces.copy.text, next.pieces.copy.text);
   assert.match(next.pieces.copy.text, /https:\/\/rgcars\.com\.ar\/index\.html#explorar-stock$/);
-  assert.ok(!requests.some(({ url }) => url.includes('/rest/v1/vehicles?')));
+  const catalog = requests.filter(({ url }) => url.includes('/rest/v1/vehicles?'));
+  assert.deepEqual(catalog.map(({ url }) => new URL(url).searchParams.get('select')), ['id,status,category', 'id,status,category']);
   const prompt = JSON.parse(providerCalls()[1].options.body).messages[1].content;
   assert.match(prompt, /se cerró la venta/i);
   assert.doesNotMatch(prompt, /PRIVATE_FINANCE|rgcars\.com\.ar|1000/);
   const changed = await invoke({ vehicle_id: id, kind: 'copy' });
   assert.equal(changed.status, 409);
+});
+
+test('four successive sale proposals honor the current category correction and use the same saved operation', async () => {
+  const texts = [
+    'Se vendió la EcoSport. Gracias por acercarte a RG Cars.\n\nEncontrá otra camioneta en nuestro stock.',
+    'Te gustó esta EcoSport? Ya tiene dueño. Si estás buscando una camioneta, escribinos y contanos cuál tenés en mente.',
+    'Cerramos la venta de la Ford Eco Sport.\n\nSi querés otra camioneta, consultá las unidades disponibles de RG Cars.',
+    'La EcoSport ya se vendió. Para seguir buscando otra camioneta, mandanos un mensaje con lo que necesitás.',
+  ];
+  const { invoke, providerCalls } = edgeTest({
+    sold: ecoSnapshot, soldCatalog: ecoCatalog, outputs: texts.map((text) => ({ copy: { text } })),
+  });
+  const current = makeSoldCopy(soldCommercialVehicle(ecoSnapshot, ecoCatalog));
+  let previous;
+  for (const expected of texts) {
+    const response = await invoke({ vehicle_id: id, kind: 'sold_copy', context: { copy: { current: { text: current }, previous } } });
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    assert.equal(result.draft_id, draftId);
+    assert.equal(result.revision, 4);
+    assert.equal(result.pieces.copy.gender, 'feminine');
+    assert.ok(result.pieces.copy.text.startsWith(expected), result.pieces.copy.text);
+    previous = result.pieces.copy;
+  }
+  assert.equal(providerCalls().length, 4);
+  for (const { options } of providerCalls()) {
+    const task = JSON.parse(JSON.parse(options.body).messages[1].content);
+    assert.equal(task.unidad, 'Ford Eco Sport');
+    assert.equal(task.concordancia, 'vendida');
+    assert.equal(task.tipo, 'camioneta');
+    assert.equal(task.articulo, 'la');
+    assert.doesNotMatch(JSON.stringify(task), /Nombre corregido|images\.example/);
+  }
+
+  const manual = edgeTest({
+    sold: ecoSnapshot, soldCatalog: ecoCatalog, gender: 'VENDIDO',
+    outputs: [{ copy: { text: 'Vendido el Ford Eco Sport! Mirá las unidades que quedan en el stock.' } }],
+  });
+  const overridden = await manual.invoke({ vehicle_id: id, kind: 'sold_copy' });
+  const result = await overridden.json();
+  assert.equal(overridden.status, 200, JSON.stringify(result));
+  assert.equal(result.pieces.copy.gender, 'masculine');
+
+  const reopened = edgeTest({ sold: ecoSnapshot, soldCatalog: { ...ecoCatalog, status: 'available' } });
+  assert.equal((await reopened.invoke({ vehicle_id: id, kind: 'sold_copy' })).status, 409);
+  assert.equal(reopened.providerCalls().length, 0);
 });

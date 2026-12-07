@@ -8,7 +8,19 @@ const HEIGHTS = { feed: 1350, story: 1920 };
 const FONTS = {
   heading: 'Impact, "RG Cars Anton", sans-serif',
   condensed: '"RG Cars Bebas", sans-serif',
-  sold: 'Arial, sans-serif',
+};
+const SOLD_ART = {
+  feed: {
+    origin: [0, 0],
+    photo: [[284.92, 637.45], [922.38, 590.84], [964.93, 1131.8], [327.47, 1178.41]],
+    label: [556.6714, 1221.9262],
+  },
+  story: {
+    // The Illustrator file has bleed. Its inner 1080 × 1920 artboard starts here.
+    origin: [1.05, 1.36],
+    photo: [[286.56, 881.33], [924.01, 834.73], [966.56, 1375.69], [329.1, 1422.3]],
+    label: [558.3066, 1465.8147],
+  },
 };
 const loadedAssets = new Map();
 const loadedPhotos = new Map();
@@ -52,7 +64,9 @@ async function decodeImage(src) {
 function loadTemplate(file) {
   return cached(loadedAssets, file, async () => {
     try {
-      return await decodeImage(new URL(file, TEMPLATE_DIRECTORY).href);
+      const url = new URL(file, TEMPLATE_DIRECTORY);
+      if (/^sold-(feed|story)\.svg$/.test(file)) url.searchParams.set('v', '20261207-vendidos');
+      return await decodeImage(url.href);
     } catch {
       throw new Error('No se pudo cargar la plantilla comercial. Reintentá.');
     }
@@ -220,40 +234,40 @@ function drawAvailable(ctx, image, template, data) {
 }
 
 function drawSold(ctx, image, template, { title, saleLabel, format, crop }) {
-  const story = format === 'story';
-  const { x, y } = story ? { x: 1.635, y: 243.886 } : { x: 0, y: 0 };
+  const { origin: [offsetX, offsetY], photo, label } = SOLD_ART[format];
   ctx.drawImage(template, 0, 0, WIDTH, HEIGHTS[format]);
   ctx.save();
-  if (story) ctx.scale(WIDTH / 1082.11, HEIGHTS.story / 1922.72);
-  ctx.translate(x, y);
+  ctx.translate(-offsetX, -offsetY);
 
+  const [[left, top], [right, upperRight]] = photo;
+  const rotation = Math.atan2(upperRight - top, right - left);
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  const rotated = photo.map(([x, y]) => [(x - left) * cos + (y - top) * sin, (y - top) * cos - (x - left) * sin]);
+  const localX = rotated.map(([x]) => x);
+  const localY = rotated.map(([, y]) => y);
   ctx.save();
-  ctx.translate(285, 637.45);
-  ctx.rotate(-4.18 * Math.PI / 180);
-  drawFramedPhoto(ctx, image, { x: 0, y: 0, width: 639, height: 542.5 }, crop);
+  ctx.beginPath();
+  ctx.moveTo(left, top);
+  for (const [x, y] of photo.slice(1)) ctx.lineTo(x, y);
+  ctx.closePath();
+  ctx.clip();
+  ctx.translate(left, top);
+  ctx.rotate(rotation);
+  drawFramedPhoto(ctx, image, {
+    x: Math.min(...localX), y: Math.min(...localY),
+    width: Math.max(...localX) - Math.min(...localX), height: Math.max(...localY) - Math.min(...localY),
+  }, crop);
   ctx.restore();
 
-  const headline = { font: FONTS.sold, width: 625, color: '#101010', weight: 700 };
-  ctx.save();
-  ctx.translate(285, 440);
-  ctx.rotate(-4.49 * Math.PI / 180);
-  fittedLine(ctx, 'Venta', { ...headline, x: 0, y: 0, size: 150 });
-  fittedLine(ctx, 'confirmada.', { ...headline, x: 0, y: 127, size: 128, minSize: 100 });
-  fittedLine(ctx, '¡Gracias por confiar en nosotros!', { ...headline, x: 0, y: 179, size: 39 });
-  ctx.restore();
-
-  ctx.save();
-  ctx.translate(635, 1215);
-  ctx.rotate(-4.49 * Math.PI / 180);
-  const imprint = { x: 0, align: 'center', width: 620, font: FONTS.condensed, color: '#101010' };
-  fittedLine(ctx, saleLabel, { ...imprint, y: 0, size: 63, color: '#d82025' });
-  fittedLine(ctx, title, { ...imprint, y: 32, size: 36 });
-  fittedLine(ctx, 'Cuidamos el valor de tu esfuerzo', { ...imprint, y: 58, size: 28 });
-  ctx.restore();
-
-  // The originals center the tag vertically in stories and put the web address below it.
-  fittedLine(ctx, 'www.rgcars.com.ar', { x: story ? 988 : 1015, y: story ? 1433 : 1333, width: 315,
-    size: 39, align: 'right', font: FONTS.condensed, color: '#101010' });
+  ctx.translate(...label);
+  ctx.rotate(-4.4926 * Math.PI / 180);
+  ctx.scale(1.0321, 1);
+  ctx.transform(1, 0, Math.tan(.3052 * Math.PI / 180), 1, 0, 0);
+  const imprint = { x: 89, align: 'center', width: 530, font: FONTS.condensed, color: '#111' };
+  // The source has no separate name field. Keep its fixed slogan unobstructed.
+  fittedLine(ctx, saleLabel, { ...imprint, y: -7, size: 65.5, color: '#e31b1e' });
+  fittedLine(ctx, title, { ...imprint, y: 12, size: 25, minSize: 18 });
   ctx.restore();
 }
 

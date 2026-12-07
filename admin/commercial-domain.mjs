@@ -19,12 +19,29 @@ export function normalizeCommercialMode(value) {
   return null;
 }
 
+const LEGACY_VEHICLE_TYPES = {
+  auto: 'auto', automovil: 'auto', coche: 'auto', sedan: 'auto', hatchback: 'auto',
+  moto: 'moto', motocicleta: 'moto', motorcycle: 'moto',
+  camioneta: 'camioneta', pickup: 'camioneta', 'pick up': 'camioneta',
+};
+const VEHICLE_TYPES = {
+  ...LEGACY_VEHICLE_TYPES,
+  autos: 'auto', automoviles: 'auto', hatch: 'auto',
+  motos: 'moto', motocicletas: 'moto',
+  camionetas: 'camioneta', pickups: 'camioneta', 'pick ups': 'camioneta',
+  suv: 'camioneta', suvs: 'camioneta', 's u v': 'camioneta',
+  'sport utility vehicle': 'camioneta', 'vehiculo utilitario deportivo': 'camioneta',
+};
+
 function normalizeType(value) {
-  const key = wordKey(value).replace(/[-_]+/g, ' ').replace(/\s+/g, ' ');
-  if (['auto', 'automovil', 'coche', 'sedan', 'hatchback'].includes(key)) return 'auto';
-  if (['moto', 'motocicleta', 'motorcycle'].includes(key)) return 'moto';
-  if (['camioneta', 'pickup', 'pick up'].includes(key)) return 'camioneta';
-  return null;
+  const key = wordKey(value).replace(/[._\p{Pd}]+/gu, ' ').trim().replace(/\s+/g, ' ');
+  return Object.hasOwn(VEHICLE_TYPES, key) ? VEHICLE_TYPES[key] : null;
+}
+
+function declaredVehicleType(row) {
+  const labels = [row?.body_type, row?.body_style, row?.carroceria, row?.vehicle_type, row?.tipo_vehiculo, row?.category, row?.type];
+  const known = labels.map((label) => normalizeType(label)).filter(Boolean);
+  return known.find((type) => type !== 'auto') || known[0] || null;
 }
 
 function normalizeStatus(value) {
@@ -110,6 +127,8 @@ function verifiedFacts(row) {
   return facts;
 }
 
+const safeVehicleIdentity = (value) => value.replace(MONEY_PATTERN, '').replace(/https?:\/\/\S+/gi, '').replace(/\s*[-–·|]+\s*$/, '').trim();
+
 export function commercialVehicle(row = {}, options = {}) {
   const modality = normalizeCommercialMode(options.modality ?? row.commercial_modality ?? row.modality);
   const brand = oneLine(row.brand, 55);
@@ -117,16 +136,15 @@ export function commercialVehicle(row = {}, options = {}) {
   const version = oneLine(row.version ?? row.trim_level ?? row.trim, 65);
   const alreadyIncludesBrand = brand && wordKey(model).startsWith(`${wordKey(brand)} `);
   const modelName = alreadyIncludesBrand ? model : [brand, model].filter(Boolean).join(' ');
-  const safeIdentity = (value) => value.replace(MONEY_PATTERN, '').replace(/https?:\/\/\S+/gi, '').replace(/\s*[-–·|]+\s*$/, '').trim();
-  const identityName = safeIdentity(modelName || oneLine(row.title));
-  const identityVersion = safeIdentity(version);
+  const identityName = safeVehicleIdentity(modelName || oneLine(row.title));
+  const identityVersion = safeVehicleIdentity(version);
   const containsVersion = wordKey(identityName) === wordKey(identityVersion)
     || wordKey(identityName).endsWith(` ${wordKey(identityVersion)}`);
   return {
     id: row.id == null ? null : String(row.id),
     status: normalizeStatus(row.status),
     modality,
-    type: normalizeType(row.category ?? row.vehicle_type ?? row.type),
+    type: options.vehicleType ?? declaredVehicleType(row),
     gender: options.soldGender ?? row.sold_gender ?? null,
     name: oneLine(row.title) || modelName,
     identityName: identityName && identityVersion && !containsVersion ? `${identityName} ${identityVersion}` : identityName,
@@ -145,29 +163,133 @@ function asCommercialVehicle(vehicle) {
   return Array.isArray(vehicle?.facts) && vehicle.offer ? vehicle : commercialVehicle(vehicle);
 }
 
+export function soldCommercialVehicle(snapshot, row) {
+  const atSale = snapshot || row || {};
+  const photographedType = declaredVehicleType(atSale);
+  const declaredType = declaredVehicleType(row);
+  // Preserve a confirmed detailed snapshot type over a generic catalog default.
+  // A specific category declared or corrected in the stock can fix older snapshots.
+  const type = declaredType && (declaredType !== 'auto' || !photographedType)
+    ? declaredType : photographedType;
+  return commercialVehicle(atSale, { vehicleType: type });
+}
+
+function normalizeSoldGender(value) {
+  const key = wordKey(value);
+  if (['vendida', 'feminine', 'femenino', 'femenina'].includes(key)) return 'feminine';
+  if (['vendido', 'masculine', 'masculino', 'masculina'].includes(key)) return 'masculine';
+  return null;
+}
+
 export function soldIdentity(vehicle, choice) {
-  const type = normalizeType(vehicle?.type ?? vehicle?.category ?? vehicle?.vehicle_type);
-  const selection = wordKey(choice ?? vehicle?.gender);
-  const manual = ['vendida', 'feminine', 'femenino'].includes(selection) ? 'feminine'
-    : ['vendido', 'masculine', 'masculino'].includes(selection) ? 'masculine' : null;
-  const gender = type === 'auto' ? 'masculine' : type ? 'feminine' : manual;
+  const type = declaredVehicleType(vehicle);
+  const typeGender = type === 'auto' ? 'masculine' : type ? 'feminine' : null;
+  const gender = normalizeSoldGender(choice) || normalizeSoldGender(vehicle?.gender) || typeGender;
   if (!gender) return null;
+  const matchingNoun = gender === typeGender ? type : null;
   return gender === 'feminine'
-    ? { gender, label: 'VENDIDA', noun: type || 'unidad', article: 'Esta' }
-    : { gender, label: 'VENDIDO', noun: type || 'vehículo', article: 'Este' };
+    ? { gender, label: 'VENDIDA', noun: matchingNoun || 'unidad', article: 'Esta' }
+    : { gender, label: 'VENDIDO', noun: matchingNoun || 'vehículo', article: 'Este' };
 }
 
 export function makeSoldCopy(vehicle, choice, stockUrl = STOCK_URL) {
-  const current = asCommercialVehicle(vehicle);
-  const identity = soldIdentity(current, choice);
-  if (!identity || !current.identityName) return '';
-  return `${identity.article} ${identity.noun}, ${current.identityName}, ya está ${identity.label.toLowerCase()}.\n\nMirá las unidades disponibles en RG Cars TDF:\n${stockUrl}`;
+  return makeAutomaticSoldDraft(vehicle, choice, stockUrl)?.text || '';
 }
 
-export function validateSoldCommercialCopy(text) {
-  const key = wordKey(String(text ?? '').replace(/\s+/g, ' ').slice(0, 500), 500);
-  return [...String(text ?? '').matchAll(MONEY_PATTERN)].length || /\b(?:cuotas?|financiacion|transferencia|garantia|entrega minima|entregad[oa]|comprador|compradora)\b/.test(key)
-    ? ['El texto de venta debe quedar sin importes, financiación ni afirmaciones sobre entrega o comprador.'] : [];
+export function makeAutomaticSoldDraft(vehicle, choice, stockUrl = STOCK_URL) {
+  const current = asCommercialVehicle(vehicle);
+  const sale = soldIdentity(current, choice);
+  if (!sale || !current.identityName) return null;
+  const opening = sale.gender === 'feminine' ? 'Vendida la' : 'Vendido el';
+  const name = safeVehicleIdentity(current.model) || current.identityName;
+  return {
+    text: `${opening} ${name}! Gracias por elegir RG Cars.\n\nMirá qué unidades tenemos hoy en stock:\n${stockUrl}`,
+    kind: 'sold_copy',
+    origin: 'automatic_sold',
+    gender: sale.gender,
+  };
+}
+
+export function legacySoldCopy(text, snapshotVehicle, stockUrl = STOCK_URL, choice) {
+  if (typeof text !== 'string' || !snapshotVehicle) return false;
+  const current = asCommercialVehicle(snapshotVehicle);
+  const formerTypeKey = wordKey(snapshotVehicle.category ?? snapshotVehicle.vehicle_type ?? snapshotVehicle.type)
+    .replace(/[-_]+/g, ' ').replace(/\s+/g, ' ');
+  const type = Object.hasOwn(LEGACY_VEHICLE_TYPES, formerTypeKey) ? LEGACY_VEHICLE_TYPES[formerTypeKey] : null;
+  const inferredGender = type === 'auto' ? 'masculine' : type ? 'feminine' : null;
+  const gender = inferredGender || normalizeSoldGender(choice ?? snapshotVehicle.gender ?? snapshotVehicle.sold_gender);
+  if (!current.identityName || !gender) return false;
+  const opening = gender === 'feminine'
+    ? `Esta ${type || 'unidad'}, ${current.identityName}, ya está vendida.`
+    : `Este ${type || 'vehículo'}, ${current.identityName}, ya está vendido.`;
+  const callsToAction = [
+    'Mirá las unidades disponibles en RG Cars TDF:',
+    'Encontrá tu próxima unidad entre las disponibles de RG Cars TDF:',
+  ];
+  const links = new Set([
+    stockUrl, STOCK_URL,
+    'https://rgcars.com.ar/#explorar-stock',
+    'https://www.rgcars.com.ar/#explorar-stock',
+    'https://www.rgcars.com.ar/index.html#explorar-stock',
+  ]);
+  return callsToAction.some((cta) => [...links].some((link) => text === `${opening}\n\n${cta}\n${link}`));
+}
+
+const SALE_CONFIRMATION = /\b(?:vendid[oa]|se vendio|ya tiene dueno|encontro dueno|venta (?:cerrada|confirmada)|(?:se cerro|cerramos) la venta)\b/;
+const SOLD_STOCK_DIRECTION = /\b(?:stock|disponibles?|otr[oa]s? (?:unidad(?:es)?|auto(?:s)?|camioneta(?:s)?|moto(?:s)?|vehiculos?)|proxim[oa] (?:vehiculo|auto|camioneta|moto|unidad)|estas buscando|tenes en mente)\b/;
+const SOLD_FORBIDDEN = /\b(?:precio|importes?|cuotas?|financiacion|transferencia|garantias?|entrega(?:s| minima)?|entregad[oa]s?|entregamos|comprador(?:a|es|as)?|nuevo propietario|nueva propietaria)\b/;
+const SOLD_NOUNS = /\b(?:este|esta|el|la|un|una) (auto|automovil|coche|vehiculo|moto|motocicleta|camioneta|suv|pick up|pickup|unidad)\b/g;
+
+function saleNamePattern(vehicle) {
+  const names = [vehicle.model, vehicle.identityName]
+    .map((name) => wordKey(name).match(/[\p{L}\p{N}]+/gu)?.join('[\\s-]*'))
+    .filter(Boolean);
+  return names.length ? `(?:${[...new Set(names)].join('|')})` : null;
+}
+
+function wrongSoldConcordance(text, vehicle, identity) {
+  const key = wordKey(text, 1500);
+  if (identity.gender === 'feminine' ? /\bvendido\b/.test(key) : /\bvendida\b/.test(key)) return true;
+  const name = saleNamePattern(vehicle);
+  const incorrectArticle = identity.gender === 'feminine' ? '(?:el|este|un)' : '(?:la|esta|una)';
+  if (name && new RegExp(`\\b${incorrectArticle}\\s+${name}\\b`, 'u').test(key)) return true;
+
+  // Stock CTAs may mention other vehicle types. Only verify nouns used to
+  // identify this sale, never nouns in the buyer's next search.
+  const vehicleReference = name && new RegExp(`\\b${name}\\b`, 'u');
+  const saleStatements = text.split(/[!?\n]+|\.(?=\s|$)/).map((part) => wordKey(part));
+  return saleStatements.filter((statement) => SALE_CONFIRMATION.test(statement)
+    || vehicleReference?.test(statement))
+    .some((statement) => [...statement.matchAll(SOLD_NOUNS)].some((match) => {
+      const type = normalizeType(match[1]);
+      const nounGender = ['auto', 'automovil', 'coche', 'vehiculo'].includes(match[1]) ? 'masculine' : 'feminine';
+      const actualArticle = match[0].split(' ')[0];
+      const articleGender = ['este', 'el', 'un'].includes(actualArticle) ? 'masculine' : 'feminine';
+      return nounGender !== identity.gender || articleGender !== identity.gender
+        || (type && ['auto', 'moto', 'camioneta'].includes(identity.noun) && type !== identity.noun);
+    }));
+}
+
+export function validateSoldCommercialCopy(text, { vehicle, choice, strict = false } = {}) {
+  const content = String(text ?? '');
+  const key = wordKey(content, 1500);
+  if ([...content.matchAll(MONEY_PATTERN)].length || SOLD_FORBIDDEN.test(key) || UNSUPPORTED_CLAIMS.test(key) || TRANSFER_CLAIMS.test(key)) {
+    return ['El texto de venta debe quedar sin importes, beneficios ni afirmaciones sobre entrega o comprador.'];
+  }
+  const current = vehicle && asCommercialVehicle(vehicle);
+  const identity = current && soldIdentity(current, choice);
+  if (identity && wrongSoldConcordance(content, current, identity)) {
+    return ['Revisá que la concordancia del copy coincida con la pieza.'];
+  }
+  if (strict && (!identity || !SALE_CONFIRMATION.test(key) || !SOLD_STOCK_DIRECTION.test(key)
+    || /\b(?:sigue|todavia esta|aun esta|queda) disponible\b/.test(key)
+    || (key.match(DIRECT_CTA) || []).length !== 1
+    || !new RegExp(`\\b${saleNamePattern(current) || '(?!)'}\\b`, 'u').test(key)
+    || containsUnverifiedNumber(content, current.identityName)
+    || /https?:|www\.|\{\{|#|[¿¡]|\p{Extended_Pictographic}/u.test(content))) {
+    return ['El copy debe nombrar la unidad, comunicar la venta e invitar a ver el stock o consultar por otra unidad. Usá voseo y sólo signos de cierre, sin enlaces ni emojis.'];
+  }
+  return [];
 }
 
 function draftOffer(offer) {
@@ -433,17 +555,9 @@ export function composeSoldCommercialProposal(vehicle, choice, output, context =
     throw new Error('Confirmá la concordancia y la unidad vendida antes de generar.');
   }
   const text = cleanProposal(output?.copy?.text, 450);
-  const key = wordKey(text, 450);
-  const otherGender = identity.gender === 'feminine' ? 'vendido' : 'vendida';
-  if (validateSoldCommercialCopy(text).length || UNSUPPORTED_CLAIMS.test(key) || TRANSFER_CLAIMS.test(key) || !mentionsIdentity(text, current)
-    || !new RegExp(`\\b${identity.label.toLowerCase()}\\b`).test(key)
-    || new RegExp(`\\b${otherGender}\\b`).test(key)
-    || !/\b(?:stock|disponibles?)\b/.test(key) || (key.match(DIRECT_CTA) || []).length !== 1
-    || containsUnverifiedNumber(text, current.identityName)
-    || /https?:|www\.|\{\{|#/.test(text)) {
-    throw new Error('El copy debe nombrar la unidad vendida con su concordancia e invitar a ver el stock, sin oferta ni enlaces ajenos.');
-  }
+  const issues = validateSoldCommercialCopy(text, { vehicle: current, choice, strict: true });
+  if (issues.length) throw new Error(issues.join(' '));
   const comparison = Object.fromEntries(['current', 'previous'].map((name) => [name, commercialComparison(context[name])]));
   requireFreshProposal(text, comparison);
-  return { copy: { kind: 'sold_copy', text: `${text}\n\n${STOCK_URL}` } };
+  return { copy: { kind: 'sold_copy', origin: 'editorial_sold', gender: identity.gender, text: `${text}\n\n${STOCK_URL}` } };
 }

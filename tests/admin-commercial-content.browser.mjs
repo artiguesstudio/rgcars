@@ -8,14 +8,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = process.env.COMMERCIAL_BROWSER_SITE_ROOT || fileURLToPath(new URL('../', import.meta.url));
 const evidenceDir = process.env.COMMERCIAL_BROWSER_EVIDENCE;
 const baseline = process.argv.includes('--baseline');
+const soldBaseline = process.argv.includes('--sold-baseline');
+const soldOnly = process.argv.includes('--sold-only');
 if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
-const evidence = { simulated: true, baseline, texts: {}, contrast: {} };
+const evidence = { simulated: true, baseline: baseline || soldBaseline, texts: {}, contrast: {}, artwork: {} };
 async function capture(page, name) {
   if (!evidenceDir) return;
   await page.screenshot({ path: path.join(evidenceDir, `${name}.png`), animations: 'disabled' });
 }
 async function saveEvidence() {
-  if (evidenceDir) await writeFile(path.join(evidenceDir, baseline ? 'evidencia-antes-simulada.json' : 'evidencia-despues-simulada.json'),
+  if (evidenceDir) await writeFile(path.join(evidenceDir, soldBaseline ? 'vendidos-antes-simulado.json'
+    : soldOnly ? 'vendidos-despues-simulado.json' : baseline ? 'evidencia-antes-simulada.json' : 'evidencia-despues-simulada.json'),
     JSON.stringify(evidence, null, 2) + '\n');
 }
 const ids = {
@@ -25,10 +28,20 @@ const ids = {
   historical: '44444444-4444-4444-8444-444444444444',
   incomplete: '55555555-5555-4555-8555-555555555555',
   tiggo: '66666666-6666-4666-8666-666666666666',
+  ecoHistorical: '77777777-7777-4777-8777-777777777777',
+  ecoNew: '88888888-8888-4888-8888-888888888888',
+  manualCopy: '99999999-9999-4999-8999-999999999999',
 };
 const photo = '/imagenes/servicios/consignacion-hero.webp';
 const otherPhoto = '/imagenes/servicios/consignacion-stock.webp';
 const retryPath = '/imagenes/fixture-retry.webp';
+const ecoPhoto = '/imagenes/fixture-ecosport.webp';
+const savedEcoPhoto = process.env.COMMERCIAL_SOLD_FIXTURE_PHOTO;
+const oldSaleCopy = 'Este auto, Ford Eco Sport, ya está vendido.\n\nMirá las unidades disponibles en RG Cars TDF:\nhttps://rgcars.com.ar/#explorar-stock';
+const manualSaleCopy = 'Vendida la Duster! Gracias a quienes eligen RG Cars.\n\nConsultanos por otra camioneta o mirá el stock en https://rgcars.com.ar/#explorar-stock';
+const savedEcoCrops = { feed: { x: 0, y: -.3, zoom: 2.1 }, story: { x: 0, y: -.3, zoom: 2.1 } };
+const eco = { title: 'Ford Eco Sport S 1.5L', brand: 'Ford', model: 'Eco Sport', version: null, year: 2020,
+  images: [ecoPhoto], category: soldBaseline ? 'auto' : 'camioneta', price: null, minimum_down_payment: null };
 const rowDefaults = { currency: 'ARS', price: 16750000, minimum_down_payment: 4600000,
   year: 2024, km: 39000, plate: '', status: 'available', published_at: '2026-01-12T00:00:00Z',
   sold_at: null, engine: '2.0 naftero', transmission: 'Automática', drivetrain: 'Delantera',
@@ -44,6 +57,9 @@ const initialRows = [
   { ...rowDefaults, id: ids.pickup, title: 'Nissan Frontier Pro4X', brand: 'Nissan', model: 'Frontier', category: 'camioneta', images: [retryPath] },
   { ...rowDefaults, id: ids.historical, title: 'Unidad histórica', brand: 'Renault', model: 'Master', category: 'otro', status: 'sold', price: null, minimum_down_payment: null },
   { ...rowDefaults, id: ids.incomplete, title: 'Unidad sin precio', brand: 'VW', model: 'Polo', category: 'auto', price: null },
+  { ...rowDefaults, ...eco, id: ids.ecoHistorical, status: 'sold', sold_at: '2026-11-14T11:00:00Z' },
+  { ...rowDefaults, ...eco, id: ids.ecoNew, category: 'SUV', status: 'available' },
+  { ...rowDefaults, id: ids.manualCopy, title: 'Renault Duster', brand: 'Renault', model: 'Duster', category: 'camioneta', status: 'sold' },
 ];
 let failPhoto = true;
 let failedPhotoRequests = 0;
@@ -69,7 +85,12 @@ const server = createServer(async (request, response) => {
       response.writeHead(503).end();
       return;
     }
-    const filename = path.resolve(root, `.${pathname === retryPath ? photo : pathname}`);
+    if (pathname === ecoPhoto && savedEcoPhoto) {
+      response.writeHead(200, { 'Content-Type': 'image/webp' }).end(await readFile(savedEcoPhoto));
+      return;
+    }
+    const sourcePath = [retryPath, ecoPhoto].includes(pathname) ? photo : pathname;
+    const filename = path.resolve(root, `.${sourcePath}`);
     if (!filename.startsWith(path.resolve(root) + path.sep)) { response.writeHead(403).end(); return; }
     const bytes = await readFile(filename);
     response.writeHead(200, { 'Content-Type': mime.get(path.extname(filename)) || 'application/octet-stream' }).end(bytes);
@@ -86,7 +107,7 @@ let browser;
 async function makePage(email, viewport = { width: 1366, height: 960 }) {
   const context = await browser.newContext({ viewport, hasTouch: viewport.width < 500, serviceWorkers: 'block', acceptDownloads: true });
   await context.route('**/*', route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
-  await context.addInitScript(({ email, initialRows, baseline }) => {
+  await context.addInitScript(({ email, initialRows, baseline, saleSeeds }) => {
     const session = { auth: {}, access_token: 'fixture', user: { id: 'fixture-user', email } };
     const rows = structuredClone(initialRows);
     const drafts = [];
@@ -148,6 +169,13 @@ async function makePage(email, viewport = { width: 1366, height: 960 }) {
     };
     const tiggo = rows.find(row => row.brand === 'Chery');
     createDraft(tiggo).data.mode = 'own';
+    const legacy = createDraft(rows.find(row => row.id === saleSeeds.ecoHistorical));
+    legacy.sale_snapshot.category = 'auto';
+    legacy.data = { copy: { version: 0, text: saleSeeds.oldSaleCopy }, artwork: 'pending',
+      crops: saleSeeds.savedEcoCrops, photoUrl: saleSeeds.ecoPhoto };
+    const manual = createDraft(rows.find(row => row.id === saleSeeds.manualCopy));
+    manual.sale_snapshot.category = 'auto';
+    manual.data = { copy: { kind: 'sold_copy', origin: 'manual', text: saleSeeds.manualSaleCopy }, artwork: 'ready' };
     const counters = new Map();
     const scriptHooks = [
       '¿Querés un auto para usar todos los días?', '¿Buscás tu próximo auto compacto?', '¿Seguís buscando un auto para moverte por la ciudad?',
@@ -179,9 +207,23 @@ async function makePage(email, viewport = { width: 1366, height: 960 }) {
         return { data: { pieces, notice: 'Usamos una propuesta basada en la ficha' }, error: null };
       }
       if (body.kind === 'sold_copy') {
-        const article = row.category === 'auto' ? 'Este auto' : 'Esta unidad';
-        const label = row.category === 'auto' ? 'vendido' : 'vendida';
-        return { data: { pieces: { copy: { text: `${article}, ${row.title}, ya está ${label}. Mirá el stock de RG Cars TDF en https://rgcars.com.ar/#explorar-stock` } } }, error: null };
+        const manual = activeDraft(row)?.data.gender;
+        const feminine = manual ? manual === 'VENDIDA' : row.category !== 'auto';
+        const article = feminine ? (row.category === 'moto' ? 'Esta moto' : 'Esta camioneta') : 'Este auto';
+        const label = feminine ? 'vendida' : 'vendido';
+        const key = `${row.id}/sold_copy`;
+        const sequence = counters.get(key) || 0;
+        counters.set(key, sequence + 1);
+        const constructions = [
+          `${article}, ${row.title}, ya está ${label}. Mirá el stock disponible de RG Cars TDF`,
+          `${row.title} quedó ${label}! Gracias por elegir RG Cars. Conocé las unidades que tenemos hoy`,
+          `Buscabas ${row.title}? Ya está ${label}. Escribinos para ver qué otras unidades tenemos`,
+          `Cerramos la venta de ${row.title}. Ya está ${label}! Encontrá tu próxima unidad en nuestro stock`,
+          `${row.title} ya figura como ${label}. Si estás buscando otra unidad, mirá el stock de RG Cars`,
+          `Gracias por confiar en RG Cars. ${row.title} está ${label}! Consultá por las unidades disponibles`,
+        ];
+        const text = `${constructions[sequence % constructions.length]}.\n\nhttps://rgcars.com.ar/#explorar-stock`;
+        return { data: { pieces: { copy: { text, kind: 'sold_copy', origin: 'editorial_sold', gender: feminine ? 'feminine' : 'masculine' } } }, error: null };
       }
       const pieces = Object.fromEntries((body.kind === 'copy' ? ['copy'] : body.variants || ['A', 'B']).map(label => {
         const key = `${row.id}/${label}`;
@@ -207,7 +249,8 @@ async function makePage(email, viewport = { width: 1366, height: 960 }) {
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: async text => { window.fixture.clipboard = text; } },
     });
-  }, { email, initialRows, baseline });
+  }, { email, initialRows, baseline, saleSeeds: { ecoHistorical: ids.ecoHistorical, manualCopy: ids.manualCopy,
+    oldSaleCopy, manualSaleCopy, savedEcoCrops, ecoPhoto } });
   const page = await context.newPage();
   page.setDefaultTimeout(12000);
   const errors = [];
@@ -287,6 +330,214 @@ async function baselineFlow() {
   }
   await saveEvidence();
   console.log('Versión anterior reproducida con respuestas simuladas: contraste, generación automática y propuesta sin Generar otra.');
+}
+
+async function compareSaleDownload(page, panel, format, id) {
+  const height = format === 'feed' ? 1350 : 1920;
+  const coordinates = [[45, 40], [540, 160], [410, Math.round(height * .38)], [620, Math.round(height * .64)], [760, height - 90]];
+  const canvas = panel.locator(preview(format));
+  const reference = await canvas.evaluate((surface, coordinates) => ({
+    width: surface.width, height: surface.height,
+    pixels: coordinates.map(([x, y]) => Array.from(surface.getContext('2d').getImageData(x, y, 1, 1).data).slice(0, 3)),
+  }), coordinates);
+  assert.deepEqual([reference.width, reference.height], [1080, height]);
+  if (evidenceDir) {
+    const png = await canvas.evaluate(surface => surface.toDataURL('image/png'));
+    await writeFile(path.join(evidenceDir, `${id}-${format}-vista-previa.png`), Buffer.from(png.split(',')[1], 'base64'));
+  }
+  const pending = page.waitForEvent('download');
+  await panel.locator(`[data-cc-command="download"][data-value="${format}"]`).click();
+  const file = await pending;
+  assert.match(file.suggestedFilename(), new RegExp(`-venta-${format}\\.jpg$`));
+  const jpeg = await readFile(await file.path());
+  assert.deepEqual([...jpeg.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+  const filename = evidenceDir && path.join(evidenceDir, `${id}-${format}.jpg`);
+  if (filename) await writeFile(filename, jpeg);
+
+  const imageTab = await browser.newPage({ viewport: { width: 1080, height } });
+  try {
+    await imageTab.goto(filename ? pathToFileURL(filename).href : `data:image/jpeg;base64,${jpeg.toString('base64')}`);
+    const decoded = await imageTab.locator('img').evaluate(async (image, samplePoints) => {
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      return {
+        width: canvas.width, height: canvas.height,
+        pixels: samplePoints.map(([x, y]) => Array.from(ctx.getImageData(x, y, 1, 1).data).slice(0, 3)),
+      };
+    }, coordinates);
+    assert.deepEqual([decoded.width, decoded.height], [1080, height]);
+    const differences = reference.pixels.flatMap((pixel, index) => pixel.map((channel, c) => Math.abs(channel - decoded.pixels[index][c])));
+    const meanDifference = differences.reduce((sum, difference) => sum + difference, 0) / differences.length;
+    assert.ok(meanDifference <= 12, `La vista y el JPG difieren en ${meanDifference} niveles promedio (${id} ${format})`);
+    evidence.artwork[`${id}/${format}`] = { width: decoded.width, height: decoded.height, jpegOpenedOutsideBackoffice: true, meanSampleRgbDifference: meanDifference };
+  } finally {
+    await imageTab.close();
+  }
+  await busy(page);
+}
+
+async function soldFlow() {
+  const { page, errors } = await makePage('ventas@rgcars.com.ar');
+  const panel = page.locator(panelSelector);
+  const copy = card(panel, 'Copy de la publicación');
+  const proposal = copy.locator('.cc-proposal .cc-text');
+  const close = () => panel.getByRole('button', { name: 'Cerrar', exact: true }).click();
+  const mark = label => panel.getByText(label, { exact: true }).filter({ visible: true }).first();
+  const thumbs = () => Promise.all(['feed', 'story'].map(format => panel.locator(preview(format)).waitFor()));
+  const readSale = id => page.evaluate(id => window.fixture.drafts.findLast(item => item.vehicle_id === id && item.kind === 'sold'), id);
+  const viewportPixels = () => panel.locator('.cc-preview-slot canvas').evaluateAll(canvases => canvases.map(canvas => canvas.toDataURL('image/jpeg', .72)));
+  const openEco = async () => {
+    await stockContent(page, ids.ecoHistorical).click();
+    await copy.locator(':scope > .cc-text').waitFor();
+    await thumbs();
+  };
+  const openSavedCrop = async () => {
+    for (const format of ['feed', 'story']) {
+      assert.equal(await panel.locator(`[data-cc-format="${format}"][data-cc-crop="zoom"]`).inputValue(), '2.1');
+      assert.equal(await panel.locator(`[data-cc-format="${format}"][data-cc-crop="y"]`).inputValue(), '-0.3');
+    }
+  };
+
+  await openEco();
+  await mark(soldBaseline ? 'VENDIDO' : 'VENDIDA').waitFor();
+  await openSavedCrop();
+  const startText = await draftText(copy);
+  const initialHistory = await readSale(ids.ecoHistorical);
+  const prefix = soldBaseline ? 'antes-ecosport-historica' : 'despues-ecosport-historica';
+  evidence.texts.EcoSport = {
+    catalogCategory: soldBaseline ? 'auto' : 'camioneta', previousSnapshotCategory: initialHistory.sale_snapshot.category,
+    original: oldSaleCopy, initial: startText, crops: initialHistory.data.crops,
+    photoFixture: savedEcoPhoto ? 'foto pública de esta EcoSport' : 'ilustración de prueba',
+  };
+  assert.deepEqual(initialHistory.data.crops, savedEcoCrops);
+  if (soldBaseline) assert.equal(startText, oldSaleCopy);
+  else {
+    assert.match(startText, /\bvendida\b/i);
+    assert.doesNotMatch(startText, /\b(?:este auto|vendido)\b/i);
+    assert.equal(initialHistory.data.copy.text, oldSaleCopy, 'Abrir conserva el copy almacenado hasta acción explícita');
+    assert.equal((await generatorCalls(page)).length, 0);
+  }
+  await capture(page, `${prefix}-placas-escritorio`);
+  for (const format of ['feed', 'story']) await compareSaleDownload(page, panel, format, prefix);
+  await copy.getByRole('button', { name: 'Editar', exact: true }).scrollIntoViewIfNeeded();
+  const actions = ['Editar', 'Regenerar copy', 'Copiar texto', 'Cerrar'];
+  const desktopRatios = await captureContrast(panel, actions);
+  evidence.contrast['Copy de venta en escritorio'] = desktopRatios;
+  await capture(page, `${prefix}-copy-escritorio`);
+  if (soldBaseline) {
+    await saveEvidence();
+    console.log('Flujo anterior de EcoSport reproducido. Se abrieron ambos JPG fuera del backoffice.');
+    return;
+  }
+  for (const [name, value] of Object.entries(desktopRatios)) assert.ok(value >= 4.5, `${name}: contraste ${value}`);
+  assert.deepEqual((await readSale(ids.ecoHistorical)).data, initialHistory.data, 'Descargar conserva el borrador histórico almacenado');
+  const pixelsBefore = await viewportPixels();
+  const options = [];
+  await copy.getByRole('button', { name: 'Regenerar copy', exact: true }).click();
+  await proposal.waitFor();
+  options.push(await proposal.innerText());
+  for (let index = 1; index < 4; index += 1) {
+    if (index === 2) await page.evaluate(() => { window.fixture.failGenerator = true; });
+    await copy.getByRole('button', { name: 'Generar otra', exact: true }).click();
+    if (index === 2) {
+      await panel.getByText('Falla controlada del generador', { exact: true }).waitFor();
+      assert.equal(await proposal.innerText(), options.at(-1));
+      await panel.getByRole('button', { name: 'Reintentar', exact: true }).click();
+    }
+    const next = proposal.filter({ hasNotText: options.at(-1) });
+    await next.waitFor();
+    options.push(await next.innerText());
+    assert.equal(await draftText(copy), startText);
+  }
+  assert.equal(new Set(options).size, 4);
+  assert.ok(options.every(text => /\bvendida\b/i.test(text) && !/\b(?:vendido|cuotas|entrega mínima)\b|[¿¡$]/i.test(text)));
+  const latest = (await generatorCalls(page)).at(-1);
+  assert.equal(latest.kind, 'sold_copy');
+  assert.equal(latest.context?.copy?.current?.text, startText);
+  assert.equal(latest.context?.copy?.previous?.text, options[2]);
+  await copy.locator('.cc-proposal').scrollIntoViewIfNeeded();
+  await capture(page, 'despues-ecosport-historica-propuesta-escritorio');
+  await copy.getByRole('button', { name: 'Aplicar propuesta', exact: true }).click();
+  await proposal.waitFor({ state: 'hidden' });
+  assert.equal(await draftText(copy), options[3]);
+  const edit = 'Vendida la EcoSport! Gracias por elegir RG Cars.\n\nMirá el stock que tenemos hoy en https://rgcars.com.ar/#explorar-stock';
+  await copy.getByRole('button', { name: 'Editar', exact: true }).click();
+  await copy.locator('textarea').fill(edit);
+  await copy.getByRole('button', { name: 'Guardar', exact: true }).click();
+  await copy.locator(':scope > .cc-text').waitFor();
+  assert.equal(await draftText(copy), edit);
+  await copy.getByRole('button', { name: 'Copiar texto', exact: true }).click();
+  await panel.getByText('Texto copiado.', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.clipboard), edit);
+  await close();
+  await openEco();
+  assert.equal(await draftText(copy), edit);
+  assert.deepEqual(await viewportPixels(), pixelsBefore);
+  assert.deepEqual((await readSale(ids.ecoHistorical)).data.crops, savedEcoCrops);
+  assert.equal((await readSale(ids.ecoHistorical)).id, initialHistory.id);
+  evidence.texts.EcoSport = { ...evidence.texts.EcoSport, propuestas: options, edited: edit, clipboardAndReopenMatch: true };
+  await close();
+
+  await stockContent(page, ids.manualCopy).click();
+  await mark('VENDIDA').waitFor();
+  await copy.locator(':scope > .cc-text').waitFor();
+  assert.equal(await draftText(copy), manualSaleCopy);
+  assert.equal((await readSale(ids.manualCopy)).data.copy.text, manualSaleCopy);
+  await close();
+
+  await statusAction(page, ids.ecoNew, 'sold').click();
+  await page.waitForFunction(id => window.fixture.drafts.find(item => item.vehicle_id === id && item.kind === 'sold')?.data.artwork === 'ready', ids.ecoNew);
+  const newSale = await readSale(ids.ecoNew);
+  assert.equal(await page.evaluate(id => window.fixture.writes.filter(write => write.id === id).length, ids.ecoNew), 1);
+  await stockContent(page, ids.ecoNew).click();
+  await mark('VENDIDA').waitFor();
+  await thumbs();
+  assert.match(await draftText(copy), /\bvendida\b/i);
+  evidence.texts.EcoSportNueva = { copy: await draftText(copy), snapshotCategory: newSale.sale_snapshot.category };
+  await capture(page, 'despues-ecosport-nueva-placas-escritorio');
+  for (const format of ['feed', 'story']) await compareSaleDownload(page, panel, format, 'despues-ecosport-nueva');
+  // A deliberate manual choice must survive both reopen and regeneration, also with a known category.
+  await panel.locator('[data-cc-gender]').selectOption('VENDIDO');
+  await mark('VENDIDO').waitFor();
+  await close();
+  await stockContent(page, ids.ecoNew).click();
+  await mark('VENDIDO').waitFor();
+  assert.equal(await panel.locator('[data-cc-gender]').inputValue(), 'VENDIDO');
+  await copy.getByRole('button', { name: 'Regenerar copy', exact: true }).click();
+  await proposal.waitFor();
+  assert.match(await proposal.innerText(), /\bvendido\b/i);
+  await copy.getByRole('button', { name: 'Conservar texto anterior', exact: true }).click();
+  await panel.locator('[data-cc-gender]').selectOption('');
+  await mark('VENDIDA').waitFor();
+  assert.equal((await readSale(ids.ecoNew)).data.gender, null);
+  await close();
+  assert.deepEqual(errors, []);
+
+  const mobile = await makePage('ventas@rgcars.com.ar', { width: 390, height: 844 });
+  const mobilePanel = mobile.page.locator(panelSelector);
+  const mobileCopy = card(mobilePanel, 'Copy de la publicación');
+  await stockContent(mobile.page, ids.ecoHistorical).tap();
+  await mobileCopy.locator(':scope > .cc-text').waitFor();
+  await mobileCopy.getByRole('button', { name: 'Editar', exact: true }).scrollIntoViewIfNeeded();
+  const mobileRatios = await captureContrast(mobilePanel, actions);
+  evidence.contrast['Copy de venta en celular'] = mobileRatios;
+  for (const [name, value] of Object.entries(mobileRatios)) assert.ok(value >= 4.5, `${name}: contraste móvil ${value}`);
+  assert.equal(await mobile.page.evaluate(() => window.getSelection().toString()), '');
+  await capture(mobile.page, 'despues-ecosport-historica-copy-celular');
+  await mobileCopy.getByRole('button', { name: 'Regenerar copy', exact: true }).tap();
+  await mobileCopy.locator('.cc-proposal').waitFor();
+  await mobileCopy.getByRole('button', { name: 'Conservar texto anterior', exact: true }).scrollIntoViewIfNeeded();
+  await capture(mobile.page, 'despues-ecosport-historica-propuesta-celular');
+  await mobileCopy.getByRole('button', { name: 'Conservar texto anterior', exact: true }).tap();
+  await mobilePanel.getByRole('button', { name: 'Cerrar', exact: true }).tap();
+  await mobilePanel.waitFor({ state: 'hidden' });
+  assert.deepEqual(mobile.errors, []);
+  await saveEvidence();
+  console.log('Ventas histórica y nueva de prueba verificadas; JPG abiertos fuera del backoffice y copy simulado comprobado en escritorio y celular.');
 }
 
 async function correctedFlow() {
@@ -551,11 +802,11 @@ async function correctedFlow() {
     }
     await page.waitForFunction(id => window.fixture.rows.find(row => row.id === id)?.status === 'sold', id);
     await stockContent(page, id).filter({ hasText: 'Abrir material de venta' }).click();
-    await panel.getByText(label, { exact: true }).waitFor();
+    await panel.getByText(label, { exact: true }).filter({ visible: true }).first().waitFor();
     await panel.locator(preview('feed')).waitFor();
     await panel.locator(preview('story')).waitFor();
     let saleText = await draftText(copyCard);
-    assert.match(saleText, label === 'VENDIDO' ? /Este auto.*vendido/is : /Esta moto.*vendida/is);
+    assert.match(saleText, label === 'VENDIDO' ? /^Vendido el Etios!/i : /^Vendida la CB 300F!/i);
     assert.doesNotMatch(saleText, /\$|entrega mínima|precio final|cuotas/i);
     const first = await page.evaluate(id => window.fixture.drafts.find(draft => draft.vehicle_id === id && draft.kind === 'sold'), id);
     assert.equal(first.data.artwork, 'ready');
@@ -588,7 +839,7 @@ async function correctedFlow() {
   await formTab.click();
   await page.waitForFunction(id => window.fixture.rows.find(row => row.id === id)?.status === 'sold', ids.pickup);
   await stockContent(page, ids.pickup).click();
-  await panel.getByText('VENDIDA', { exact: true }).waitFor();
+  await panel.getByText('VENDIDA', { exact: true }).filter({ visible: true }).first().waitFor();
   await panel.locator('[data-cc-preview="feed"]').getByText(/No se pudo abrir la foto/).waitFor();
   assert.ok(failedPhotoRequests > 0);
   assert.notEqual(await page.evaluate(id => window.fixture.drafts.find(draft => draft.vehicle_id === id)?.data.artwork, ids.pickup), 'ready');
@@ -597,18 +848,18 @@ async function correctedFlow() {
   await stockContent(page, ids.pickup).click();
   await panel.locator(preview('feed')).waitFor();
   await panel.locator(preview('story')).waitFor();
-  assert.match(await draftText(copyCard), /Esta camioneta.*vendida/is);
+  assert.match(await draftText(copyCard), /^Vendida la Frontier!/i);
   assert.equal(await page.evaluate(id => window.fixture.drafts.filter(draft => draft.vehicle_id === id && draft.kind === 'sold').length, ids.pickup), 1);
   await close();
 
   await stockContent(page, ids.historical).click();
   await panel.locator('[data-cc-gender]').selectOption('VENDIDO');
   await panel.locator(preview('feed')).waitFor();
-  assert.match(await draftText(copyCard), /Este vehículo.*vendido/is);
+  assert.match(await draftText(copyCard), /^Vendido el Master!/i);
   await close();
   await stockContent(page, ids.historical).click();
-  await panel.getByText('VENDIDO', { exact: true }).waitFor();
-  assert.equal(await panel.locator('[data-cc-gender]').count(), 0);
+  await panel.getByText('VENDIDO', { exact: true }).filter({ visible: true }).first().waitFor();
+  assert.equal(await panel.locator('[data-cc-gender]').inputValue(), 'VENDIDO');
   assert.deepEqual(errors, []);
 
   const mobile = await makePage('ventas@rgcars.com.ar', { width: 390, height: 844 });
@@ -662,8 +913,12 @@ async function correctedFlow() {
 
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined) });
-  if (baseline) await baselineFlow();
-  else await correctedFlow();
+  if (soldBaseline || soldOnly) await soldFlow();
+  else if (baseline) await baselineFlow();
+  else {
+    await correctedFlow();
+    await soldFlow();
+  }
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));

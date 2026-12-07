@@ -51,6 +51,53 @@ try {
     const photoUrl = '/imagenes/servicios/consignacion-stock.webp';
     const base = { title: 'Nissan Frontier Platinum 2.3 Bi-Turbo Diésel 4x4 Automática Edición Especial',
       detail: '2024 · 34.200 km · Automática', photoUrl, price: 'USD 29.950', downPayment: '$ 0' };
+    const checkFixedSoldArt = async (canvas, alternateTitle, format) => {
+      const url = `/admin/commercial-templates/sold-${format}.svg?v=20261207-vendidos`;
+      const source = await (await fetch(url)).text();
+      const artwork = new DOMParser().parseFromString(source, 'image/svg+xml');
+      const text = [...artwork.querySelectorAll('text')].map((element) => element.textContent);
+      const slogan = artwork.getElementById('Marca_y_modelo');
+      const red = [...slogan.querySelectorAll('[fill="#e31b1e"]')].map((element) => element.textContent).join('').trim();
+      const photoMask = artwork.getElementById('Foto_unidad').getAttribute('points');
+      const template = new Image();
+      template.src = url;
+      await template.decode();
+      const expected = document.createElement('canvas');
+      expected.width = canvas.width;
+      expected.height = canvas.height;
+      const ctx = expected.getContext('2d');
+      ctx.fillStyle = '#131313';
+      ctx.fillRect(0, 0, expected.width, expected.height);
+      ctx.drawImage(template, 0, 0, expected.width, expected.height);
+      const actual = canvas.getContext('2d');
+      const yOffset = format === 'story' ? 242 : 0;
+      const matches = (x, y) => {
+        const expectedPixel = ctx.getImageData(x, y, 1, 1).data;
+        const actualPixel = actual.getImageData(x, y, 1, 1).data;
+        return expectedPixel.every((channel, index) => channel === actualPixel[index]);
+      };
+      const alternateBytes = alternateTitle.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+      const actualBytes = actual.getImageData(0, 0, canvas.width, canvas.height).data;
+      const baseline = format === 'story' ? [557.2566, 1464.4547] : [556.6714, 1221.9262];
+      let changedSloganPixels = 0;
+      // A rotated strip encloses the fixed slogan while excluding the variable denomination above it.
+      const angle = -4.4926 * Math.PI / 180;
+      for (let y = 1215 + yOffset; y < 1305 + yOffset; y += 1) {
+        for (let x = 380; x < 930; x += 1) {
+          const localY = (y - baseline[1]) * Math.cos(angle) - (x - baseline[0]) * Math.sin(angle);
+          if (localY < 15 || localY > 55) continue;
+          const offset = (y * canvas.width + x) * 4;
+          if (actualBytes[offset] !== alternateBytes[offset] || actualBytes[offset + 1] !== alternateBytes[offset + 1]
+            || actualBytes[offset + 2] !== alternateBytes[offset + 2]) changedSloganPixels += 1;
+        }
+      }
+      return {
+        text, red, photoMask, changedSloganPixels,
+        logo: matches(710, 175 + yOffset), headline: matches(500, 400 + yOffset), keyRing: matches(157, 120 + yOffset),
+        photo: !matches(640, 880 + yOffset),
+        bundledFont: [...document.fonts].some((font) => font.family.replace(/["']/g, '') === 'RG Cars Bebas' && font.status === 'loaded'),
+      };
+    };
     const inspect = async (input) => {
       const { canvas, blob, width, height } = await renderCommercialPiece({ ...base, ...input });
       const decoded = await createImageBitmap(blob);
@@ -80,6 +127,9 @@ try {
       results[`${format}-sold-a`] = await inspect(sold);
       results[`${format}-sold-o`] = await inspect({ ...sold, saleLabel: 'VENDIDO' });
       results[`${format}-sold-with-offer`] = await inspect({ ...sold, price: '$ 1', downPayment: '$ 17', benefits: { service: true, rto: true } });
+      const { canvas } = await renderCommercialPiece({ ...base, ...sold, title: base.title });
+      const { canvas: alternateTitle } = await renderCommercialPiece({ ...base, ...sold, title: 'Ford EcoSport' });
+      results[`${format}-sold-a`].fixedArt = await checkFixedSoldArt(canvas, alternateTitle, format);
     }
     results['story-horizontal'] = await inspect({ kind: 'available', mode: 'consignment', format: 'story', photoUrl: '/imagenes/servicios/consignacion-hero.webp' });
     results['story-crop'] = await inspect({ kind: 'available', mode: 'own', format: 'story', crop: { x: .6, y: -.3, zoom: 1.8 } });
@@ -99,6 +149,13 @@ try {
     assert.equal(results[`${format}-consignment`].hash, results[`${format}-consignment-checked`].hash);
     assert.notEqual(results[`${format}-sold-a`].hash, results[`${format}-sold-o`].hash);
     assert.equal(results[`${format}-sold-a`].hash, results[`${format}-sold-with-offer`].hash);
+    const { text, red, photoMask, changedSloganPixels, logo, headline, keyRing, photo, bundledFont } = results[`${format}-sold-a`].fixedArt;
+    assert.deepEqual(text, ['Ya tiene', 'dueño.', 'Gracias por confiar en nosotros!', '• Cuidamos el valor de tu esfuerzo •', 'www.rgcars.com.ar']);
+    assert.equal(red, 'esfuerzo');
+    assert.equal(photoMask, format === 'feed' ? '284.92 637.45 922.38 590.84 964.93 1131.8 327.47 1178.41 284.92 637.45'
+      : '286.56 881.33 924.01 834.73 966.56 1375.69 329.1 1422.3 286.56 881.33');
+    assert.equal(changedSloganPixels, 0, `${format}: the unit name cannot touch the slogan`);
+    assert.ok(logo && headline && keyRing && photo && bundledFont, `${format}: all fixed elements and the bundled font`);
   }
   assert.notEqual(results['story-own'].hash, results['story-crop'].hash);
   console.log(`Verificados ${Object.keys(results).length} JPG comerciales y sus vistas previas.`);

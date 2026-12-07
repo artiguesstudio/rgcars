@@ -2,13 +2,15 @@ import {
   commercialVehicle,
   correctCommercialDraft,
   createCommercialDraft,
-  makeSoldCopy,
+  legacySoldCopy,
+  makeAutomaticSoldDraft,
   normalizeCommercialMode,
   reconcileCommercialDraft,
+  soldCommercialVehicle,
   soldIdentity,
   validateSoldCommercialCopy,
-} from './commercial-domain.mjs?v=20261207-contenido-r1';
-import { commercialPhotoUrl, renderCommercialPiece } from './commercial-render.mjs?v=20261207-contenido';
+} from './commercial-domain.mjs?v=20261207-vendidos';
+import { commercialPhotoUrl, renderCommercialPiece } from './commercial-render.mjs?v=20261207-vendidos';
 
 const formats = [
   { id: 'feed', name: 'Feed', size: '1080 × 1350' },
@@ -63,10 +65,27 @@ function saleUrl(config) {
   return origin + '/#explorar-stock';
 }
 
+function saleIdentityKey(session) {
+  if (session.draft.kind !== 'sold') return '';
+  const identity = soldIdentity(session.vehicle, session.draft.data.gender);
+  return identity ? [identity.label, identity.noun].join(':') : '';
+}
+
 function displayedDraft(session, key) {
   const draft = session.draft.data[key];
   if (!draft?.text) return null;
-  if (session.draft.kind === 'sold') return draft;
+  if (session.draft.kind === 'sold') {
+    const snapshot = session.draft.sale_snapshot || session.row;
+    const choice = session.draft.data.gender;
+    const automatic = makeAutomaticSoldDraft(session.vehicle, choice, session.stockUrl);
+    // Refresh generated text for display. Preserve the saved record until the team saves or applies its own copy.
+    if (automatic?.text && (draft.origin === 'automatic_sold' && draft.gender !== automatic.gender
+      || !draft.origin && (
+        legacySoldCopy(draft.text, snapshot, session.stockUrl)
+        || legacySoldCopy(draft.text, snapshot, session.stockUrl, choice)
+      ))) return automatic;
+    return { ...draft, issues: validateSoldCommercialCopy(draft.text, { vehicle: session.vehicle, choice }) };
+  }
   const current = reconcileCommercialDraft(draft, textVehicle(session, key));
   return { ...draft, ...current, text: current.text ?? draft.text };
 }
@@ -84,12 +103,8 @@ function offerKey(offer) {
 function validateText(session, text, key, vehicle = session.vehicle) {
   if (!String(text).trim()) throw new Error('Escribí el texto antes de guardarlo o copiarlo.');
   if (session.draft.kind === 'sold') {
-    const issues = validateSoldCommercialCopy(text);
+    const issues = validateSoldCommercialCopy(text, { vehicle, choice: session.draft.data.gender });
     if (issues.length) throw new Error(issues.join(' '));
-    const sale = soldIdentity(vehicle, session.draft.data.gender);
-    if (!sale || new RegExp('\\b' + (sale.label === 'VENDIDA' ? 'vendido' : 'vendida') + '\\b', 'i').test(text)) {
-      throw new Error('Revisá que la concordancia del copy coincida con la pieza.');
-    }
     return;
   }
   const checked = reconcileCommercialDraft({ text, offer: vehicle.offer, kind: key === 'copy' ? 'copy' : 'scripts' }, vehicle);
@@ -159,7 +174,7 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
   }
 
   function normalizeVehicle(row, draft) {
-    return draft.kind === 'sold' ? commercialVehicle(draft.sale_snapshot || row)
+    return draft.kind === 'sold' ? soldCommercialVehicle(draft.sale_snapshot, row)
       : commercialVehicle(row, { modality: knownMode(row, draft.data) });
   }
 
@@ -240,8 +255,8 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
     if (!canRender(session, vehicle, mode)) throw new Error('La pieza necesita una foto y los datos comerciales correspondientes.');
     const { draft } = session;
     const sale = soldIdentity(vehicle, draft.data.gender);
-    const identity = vehicle.identityName || vehicle.name;
-    const detail = draft.kind === 'sold' ? String(vehicle.year ?? '') : [
+    const identity = draft.kind === 'sold' ? vehicle.name || vehicle.identityName : vehicle.identityName || vehicle.name;
+    const detail = draft.kind === 'sold' ? '' : [
       vehicle.year,
       Number.isFinite(vehicle.km) ? new Intl.NumberFormat('es-AR').format(vehicle.km) + ' km' : '',
       session.row.transmission,
@@ -358,9 +373,14 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
     title.textContent = sold ? 'Material de venta' : 'Contenido comercial';
     subtitle.textContent = session.vehicle.name;
     const offer = session.vehicle.offer;
-    const settings = sold ? (sale ? '<p class="cc-offer"><strong>' + sale.label + '</strong></p>'
-      : '<label class="cc-mode">Leyenda de venta<select class="select" data-cc-gender><option value="">Elegí la concordancia</option>'
-        + '<option value="VENDIDO">VENDIDO</option><option value="VENDIDA">VENDIDA</option></select></label>')
+    const choice = session.draft.data.gender;
+    const automatic = sold && soldIdentity(session.vehicle);
+    const settings = sold ? '<div class="cc-offer">'
+      + (sale ? '<p><strong>' + sale.label + '</strong></p>' : '')
+      + '<label class="cc-mode">Leyenda de venta<select class="select" data-cc-gender>'
+      + '<option value=""' + (choice ? '' : ' selected') + '>' + (automatic ? 'Automática' : 'Elegí la concordancia') + '</option>'
+      + ['VENDIDO', 'VENDIDA'].map(label => '<option value="' + label + '"' + (choice === label ? ' selected' : '') + '>' + label + '</option>').join('')
+      + '</select></label></div>'
       : '<div class="cc-offer"><p><strong>Precio final</strong> ' + escape(offer.priceText || 'Pendiente')
         + '</p><p><strong>Entrega mínima</strong> ' + escape(offer.downPaymentText || 'Pendiente') + '</p></div>';
     const tabs = sold ? '' : '<div class="cc-tabs" role="group" aria-label="Piezas comerciales">'
@@ -430,9 +450,9 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
   }
 
   function initialSoldCopy(session) {
-    const text = makeSoldCopy(session.vehicle, session.draft.data.gender, saleUrl(config));
-    if (!text) throw new Error('Elegí la concordancia para generar el copy de venta.');
-    if (!session.draft.data.copy?.text) return persist(session, { copy: { text } });
+    if (session.draft.data.copy?.text) return;
+    const copy = makeAutomaticSoldDraft(session.vehicle, session.draft.data.gender, session.stockUrl);
+    if (copy?.text) return persist(session, { copy });
   }
 
   function copyWork(session, mode) {
@@ -488,8 +508,11 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
   }
 
   async function applyGeneration(session, key, request, data) {
-    const { mode, valid, variants, kind, revision } = request;
+    const { mode, valid, variants, kind, revision, saleIdentity } = request;
     if (!valid() || !await fresh(session) || !valid()) return;
+    if (kind === 'sold_copy' && saleIdentity !== saleIdentityKey(session)) {
+      throw new Error('La leyenda de venta cambió durante la generación. Volvé a pedir una propuesta.');
+    }
     if (key === 'copy' && kind === 'copy' && mode !== postMode(session.draft.data)) return;
     if (data.draft_id && data.draft_id !== session.draft.id
       || data.revision != null && (data.revision < revision || data.revision > session.draft.revision)) {
@@ -547,6 +570,7 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       const ready = await queueSave(session, () => request.valid() && fresh(session));
       if (!ready || !request.valid()) return;
       request.revision = session.draft.revision;
+      request.saleIdentity = saleIdentityKey(session);
       if (kind !== 'sold_copy' && !session.vehicle.offer.complete) throw new Error('Completá el precio final y la entrega mínima en la ficha.');
       const response = await invokeGenerator(session, variants, kind, mode);
       if (!request.valid()) return;
@@ -567,6 +591,7 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
     return {
       id, row, draft, vehicle: normalizeVehicle(row, draft),
       tab: draft.kind === 'sold' ? 'sold' : tab === 'scripts' ? 'scripts' : 'post',
+      stockUrl: saleUrl(config),
       mode: knownMode(row, draft.data),
       edits: new Map(), proposals: new Map(), lastProposals: new Map(), otherCopyWork: new Map(),
       generationErrors: new Map(), requests: new Map(), writes: Promise.resolve(),
@@ -625,9 +650,9 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       let draft = await loadDraft(vehicle.id, true);
       if (draft?.kind !== 'sold' || draft.data.artwork === 'ready') return;
       const session = sessionFor(vehicle.id, vehicle, draft, 'sold');
-      const text = makeSoldCopy(session.vehicle, draft.data.gender, saleUrl(config));
-      if (text && !draft.data.copy?.text) {
-        draft = await saveDraft(draft, { copy: { text } });
+      const copy = makeAutomaticSoldDraft(session.vehicle, draft.data.gender, session.stockUrl);
+      if (copy?.text && !draft.data.copy?.text) {
+        draft = await saveDraft(draft, { copy });
         session.draft = draft;
       }
       if (!canRender(session)) return;
@@ -697,10 +722,16 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       const crops = { ...session.crops, [ccFormat]: { ...session.crops[ccFormat], [ccCrop]: Number(value) } };
       if (await persist(session, { crops, ...(session.draft.kind === 'sold' ? { artwork: 'pending' } : {}) })) session.crops = crops;
     });
-    if (input.hasAttribute('data-cc-gender') && value) void work(session, async () => {
-      if (!await fresh(session) || !await persist(session, { gender: value })) return;
-      await initialSoldCopy(session);
-    }, 'Preparando el material de venta…');
+    if (input.hasAttribute('data-cc-gender')) {
+      session.requests.delete('copy');
+      session.generationErrors.delete('copy');
+      void work(session, async () => {
+        if (!await fresh(session) || !await persist(session, { gender: value || null })) return;
+        session.proposals.delete('copy');
+        session.lastProposals.delete('copy');
+        await initialSoldCopy(session);
+      }, 'Actualizando la leyenda de venta…');
+    }
   });
   body.addEventListener('click', event => {
     const control = event.target.closest('[data-cc-command]');
@@ -758,14 +789,16 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
           say(notice, 'Actualicé los importes en ambas piezas. Revisá las vistas y volvé a descargar.');
           return;
         }
+        const saleLabel = saleIdentityKey(session);
         const result = await picture(session, key);
         if (!await fresh(session) || !publicationIsCurrent()) return;
         if (oldOffer !== offerKey(textVehicle(session, 'copy').offer) && session.draft.kind === 'available') {
           say(notice, 'La oferta cambió durante la exportación. Revisá las vistas actualizadas antes de descargar.');
           return;
         }
-        if (session.draft.kind === 'sold' && session.draft.data.artwork !== 'ready') {
-          await persist(session, { artwork: 'ready' });
+        if (saleLabel !== saleIdentityKey(session)) {
+          say(notice, 'La leyenda cambió durante la exportación. Revisá las vistas y volvé a descargar.');
+          return;
         }
         if (current(session)) download(result.blob, slug(session.vehicle.name) + '-' + (session.draft.kind === 'sold' ? 'venta-' : '') + key + '.jpg');
       }
@@ -790,6 +823,7 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
         let piece = action === 'apply' ? proposal : {
           ...session.draft.data[key], text: editedValue?.trim(),
           kind: key === 'copy' ? session.draft.kind === 'sold' ? 'sold_copy' : 'copy' : 'scripts',
+          ...(session.draft.kind === 'sold' ? { origin: 'manual' } : {}),
           offer: session.draft.kind === 'available' ? vehicle.offer : undefined,
         };
         if (action === 'apply' && proposal && session.draft.kind === 'available') {
