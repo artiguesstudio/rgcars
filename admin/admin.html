@@ -13,6 +13,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 
   <link rel="stylesheet" href="../styles.css?v=20261205-peritajes-fotos" />
+  <link rel="stylesheet" href="./commercial-content.css?v=20261207-contenido" />
 </head>
 <body class="admin-body admin-saas-page">
   <div class="admin-saas-shell">
@@ -394,6 +395,23 @@
                 </div>
               </details>
 
+              <section class="cc-form-entry" id="vehicleCommercialActions" aria-labelledby="vehicleCommercialTitle" hidden>
+                <h3 id="vehicleCommercialTitle">Contenido comercial</h3>
+                <div class="cc-form-actions">
+                  <label class="cc-mode" data-cc-mode-field>Modalidad
+                    <select class="select" id="vehicleCommercialMode">
+                      <option value="" disabled>Elegí la modalidad</option>
+                      <option value="own">Vehículo propio</option>
+                      <option value="consignment">En consignación</option>
+                    </select>
+                  </label>
+                  <button type="button" class="btn btn-soft" data-cc-entry="scripts">Generar guiones A/B</button>
+                  <button type="button" class="btn btn-soft" data-cc-entry="post">Generar portada y copy</button>
+                  <button type="button" class="btn btn-soft" data-cc-entry="sold">Abrir material de venta</button>
+                </div>
+                <p class="cc-notice" data-cc-form-notice role="status"></p>
+              </section>
+
               <details class="admin-fold vehicle-fold" data-fold="description">
                 <summary class="admin-fold__summary">
                   <div>
@@ -697,6 +715,14 @@
   <script src="../shared.js?v=20260924-vehicle-categories"></script>
   <script src="./admin-access.js?v=20261205-peritajes-fotos"></script>
   <script src="../ficha.js?v=20260829-price-consultar-v1"></script>
-  <script src="./admin.js?v=20261205-carga-fotos" defer></script>
+  <dialog class="cc-dialog" id="vehicleCommercialDialog" aria-labelledby="ccDialogTitle">
+    <header class="cc-dialog-header">
+      <div><h2 id="ccDialogTitle">Contenido comercial</h2><p data-cc-subtitle></p></div>
+      <form method="dialog"><button class="btn btn-ghost" type="submit">Cerrar</button></form>
+    </header>
+    <p class="cc-notice" data-cc-notice role="status" aria-live="polite"></p>
+    <div class="cc-dialog-body" data-cc-body></div>
+  </dialog>
+  <script src="./admin.js?v=20261207-contenido" defer></script>
 </body>
 </html>

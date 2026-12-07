@@ -69,6 +69,7 @@ let supportsVehicleLifecycle = true;
 let lastSavedVehicle = null;
 let nextPendingPhotoId = 0;
 let heicPhotoPreparation = Promise.resolve();
+let commercialContentModule = null;
 const MAX_VEHICLE_PHOTO_BYTES = 15 * 1024 * 1024;
 const SIDEBAR_COLLAPSED_KEY = 'rg-admin-sidebar-collapsed';
 
@@ -125,6 +126,48 @@ function resolveAccessProfile(sessionOrUser = null) {
 function hasViewAccess(view) {
   const allowed = state.access?.allowedViews || ACCESS_DEFAULTS.allowedViews;
   return allowed.includes(view);
+}
+
+function canManageCommercialContent() {
+  return Boolean($('vehicleCommercialDialog')) && hasViewAccess('vehicles') && ['full_admin', 'ventas'].includes(state.access?.key);
+}
+
+function getCommercialContent() {
+  commercialContentModule ||= import('./commercial-content.mjs?v=20261207-contenido').then(({ createCommercialContent }) =>
+    createCommercialContent({
+      db: sb,
+      config: window.RG,
+      getVehicle: getVehicleById,
+      dialog: $('vehicleCommercialDialog'),
+      formEntry: $('vehicleCommercialActions'),
+    })
+  ).catch(error => {
+    commercialContentModule = null;
+    throw error;
+  });
+  return commercialContentModule;
+}
+
+function refreshCommercialEntry(vehicle) {
+  const entry = $('vehicleCommercialActions');
+  if (!entry || !canManageCommercialContent()) return;
+  entry.hidden = true;
+  if (!commercialContentModule && !['available', 'sold'].includes(vehicle?.status)) return;
+  void getCommercialContent().then(content => {
+    if (currentVehicleId() === String(vehicle?.id || '')) return content.refreshForm(vehicle);
+  }).catch(error => console.warn('No se pudo abrir el contenido comercial.', error.message));
+}
+
+function commercialActionHTML(vehicle) {
+  if (!canManageCommercialContent() || !['available', 'sold'].includes(vehicle.status)) return '';
+  const label = vehicle.status === 'sold' ? 'Abrir material de venta' : 'Contenido comercial';
+  return '<button type="button" class="btn btn-ghost" data-vehicle-content="' + escape(vehicle.id) + '">' + label + '</button>';
+}
+
+function prepareCommercialSale(vehicle, previousStatus) {
+  if (!canManageCommercialContent() || vehicle?.status !== 'sold' || previousStatus === 'sold') return;
+  void getCommercialContent().then(content => content.prepareSale(vehicle))
+    .catch(error => console.warn('El material de venta quedó pendiente.', error.message));
 }
 
 function firstAllowedView() {
@@ -3066,6 +3109,7 @@ function fillForm(vehicle) {
   resetPendingVehiclePhotos();
   state.selectedVehiclePhoto = '';
   renderPhotoList(vehicle);
+  refreshCommercialEntry(vehicle);
   renderPostSaveActions(vehicle, false);
   if ($('vehicleFormTitle')) $('vehicleFormTitle').textContent = 'Editar vehículo';
   if ($('maintenanceDate')) $('maintenanceDate').value = new Date().toISOString().slice(0, 10);
@@ -3088,6 +3132,7 @@ function clearForm() {
   resetPendingVehiclePhotos();
   state.selectedVehiclePhoto = '';
   renderPhotoList(null);
+  refreshCommercialEntry(null);
   if ($('postSaveActions')) $('postSaveActions').hidden = true;
   if ($('vehicleMaintenanceList')) $('vehicleMaintenanceList').innerHTML = '<div class="empty-state compact-empty"><strong>Sin vehículo seleccionado.</strong><span>Primero guardá o editá una unidad existente.</span></div>';
   if ($('vehicleMaintenanceMeta')) $('vehicleMaintenanceMeta').textContent = 'Guardá el vehículo primero para habilitar historial, ficha imprimible y monitoreo.';
@@ -3555,6 +3600,7 @@ function renderPostSaveActions(vehicle, highlight = true) {
       <a class="btn btn-ghost" href="${window.RGShared.vehicleUrl(vehicle.id)}" target="_blank" rel="noreferrer">Ver publicación</a>
       <a class="btn btn-soft" href="./inspections.html?vehicle_id=${encodeURIComponent(vehicle.id)}">Peritaje</a>
       <button class="btn btn-soft" type="button" data-edit-photos="${vehicle.id}">Editar fotos</button>
+      ${commercialActionHTML(vehicle)}
       <button class="btn btn-soft" type="button" data-complete-advanced="${vehicle.id}">Completar ficha avanzada</button>
       <button class="btn btn-soft" type="button" data-duplicate="${vehicle.id}">Duplicar unidad</button>
       <button class="btn btn-ghost" type="button" data-vehicle-panel-target="prices">Ir al listado de precios</button>
@@ -3601,6 +3647,7 @@ function adminCardHTML(vehicle) {
           <button class="btn btn-soft" type="button" data-edit="${vehicle.id}">Editar</button>
           <a class="btn btn-ghost" href="./inspections.html?vehicle_id=${encodeURIComponent(vehicle.id)}">Peritaje</a>
           <button class="btn btn-ghost" type="button" data-download="${vehicle.id}">Ficha</button>
+          ${commercialActionHTML(vehicle)}
           <a class="btn btn-ghost" href="${window.RGShared.vehicleUrl(vehicle.id)}" target="_blank" rel="noreferrer">Ver</a>
           <button class="btn btn-danger" type="button" data-del="${vehicle.id}">Eliminar</button>
         </div>
@@ -3680,6 +3727,7 @@ function quickPriceRowHTML(vehicle) {
         <div class="quick-actions">
           <button type="button" class="btn btn-primary" data-price-save="${vehicle.id}" ${saveDisabled}>${escape(quickSaveButtonLabel(vehicle.id))}</button>
           <button type="button" class="btn btn-ghost" data-edit="${vehicle.id}">Editar ficha</button>
+          ${commercialActionHTML(vehicle)}
           <a class="btn btn-ghost" href="./inspections.html?vehicle_id=${encodeURIComponent(vehicle.id)}">Peritaje</a>
           <a class="btn btn-ghost" href="${window.RGShared.vehicleUrl(vehicle.id)}" target="_blank" rel="noreferrer">Ver</a>
         </div>
@@ -3858,6 +3906,7 @@ async function saveVehicle(triggerButton = $('save')) {
     }
 
     lastSavedVehicle = await getVehicleById(savedId);
+    prepareCommercialSale(lastSavedVehicle, existingVehicle?.status);
     renderPostSaveActions(lastSavedVehicle, true);
     showMsg(vehicleCompatibilityMessage(compatibility), true);
     fillForm(lastSavedVehicle);
@@ -3927,6 +3976,7 @@ async function saveQuickVehicleRow(id) {
   }
 
   state.vehicles = state.vehicles.map((vehicle) => (String(vehicle.id) === String(id) ? { ...vehicle, ...data } : vehicle));
+  prepareCommercialSale(data, existingVehicle?.status);
   const warningMessage = response.compatibility.lifecycle
     ? 'Precio guardado. Falta migración para fechas de publicación y venta.'
     : response.compatibility.minimumDownPayment
@@ -4590,6 +4640,7 @@ function bindEvents() {
 
   document.addEventListener('click', async (event) => {
     const editButton = event.target.closest('[data-edit]');
+    const commercialButton = event.target.closest('[data-vehicle-content]');
     const statusButton = event.target.closest('[data-st]');
     const deleteButton = event.target.closest('[data-del]');
     const deletePhotoButton = event.target.closest('[data-delphoto]');
@@ -4652,6 +4703,16 @@ function bindEvents() {
     if (leadContactLink) {
       markLeadFirstResponse(leadContactLink.dataset.leadContact, leadContactLink.dataset.id)
         .catch((error) => console.warn('No se pudo registrar la primera respuesta:', error.message || error));
+      return;
+    }
+
+    if (commercialButton && canManageCommercialContent()) {
+      try {
+        const content = await getCommercialContent();
+        await content.open(commercialButton.dataset.vehicleContent, 'post');
+      } catch (error) {
+        showMsg(error.message || 'No se pudo abrir el contenido comercial.', false);
+      }
       return;
     }
 
@@ -4724,6 +4785,7 @@ function bindEvents() {
       if (error) return showMsg(error.message, false);
       showMsg(vehicleCompatibilityMessage(response.compatibility, `Estado actualizado a ${window.RGShared.statusLabel(status)}.`), true);
       await loadRows();
+      prepareCommercialSale(state.vehicles.find(vehicle => String(vehicle.id) === String(id)), current?.status);
       return;
     }
 
