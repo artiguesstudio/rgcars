@@ -3,10 +3,11 @@ import {
   correctCommercialDraft,
   createCommercialDraft,
   makeSoldCopy,
+  normalizeCommercialMode,
   reconcileCommercialDraft,
   soldIdentity,
   validateSoldCommercialCopy,
-} from './commercial-domain.mjs?v=20261207-contenido';
+} from './commercial-domain.mjs?v=20261207-contenido-r1';
 import { commercialPhotoUrl, renderCommercialPiece } from './commercial-render.mjs?v=20261207-contenido';
 
 const formats = [
@@ -14,15 +15,40 @@ const formats = [
   { id: 'story', name: 'Historias', size: '1080 × 1920' },
 ];
 const defaultCrop = { x: 0, y: 0, zoom: 1 };
+const modeLabels = { own: 'Vehículo propio', consignment: 'En consignación' };
 const eligible = vehicle => ['available', 'sold'].includes(vehicle?.status);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[char]);
 const slug = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
   .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 70) || 'vehiculo';
-const button = (label, action, value = '', emphasis = 'ghost') =>
+const button = (label, action, value = '', emphasis = 'ghost', attributes = '') =>
   '<button class="btn btn-' + emphasis + '" type="button" data-cc-command="' + action
-  + '" data-value="' + escape(value) + '">' + label + '</button>';
+  + '" data-value="' + escape(value) + '"' + attributes + '>' + label + '</button>';
+
+function knownMode(row, data) {
+  // own_stock is the database default for units whose modality was never confirmed.
+  return normalizeCommercialMode(data.mode) || normalizeCommercialMode(row.commercial_modality)
+    || normalizeCommercialMode(row.modality) || (row.stock_source === 'consignment_stock' ? 'consignment'
+      : normalizeCommercialMode(row.stock_source)) || '';
+}
+
+function postMode(data) {
+  return normalizeCommercialMode(data.postMode) || (data.copy?.text
+    ? normalizeCommercialMode(data.copy.offer?.modality) || normalizeCommercialMode(data.mode) || '' : '');
+}
+
+function publicationCopy(data, mode) {
+  return mode && (postMode(data) === mode ? data.copy : data.otherPostCopies?.[mode]);
+}
+
+function publicationPatch(data, mode, copy) {
+  const otherPostCopies = { ...data.otherPostCopies };
+  const previousMode = postMode(data);
+  if (previousMode && previousMode !== mode && data.copy?.text) otherPostCopies[previousMode] = data.copy;
+  delete otherPostCopies[mode];
+  return { mode, postMode: mode, copy, otherPostCopies };
+}
 
 function photoSource(value, config) {
   try {
@@ -41,27 +67,32 @@ function displayedDraft(session, key) {
   const draft = session.draft.data[key];
   if (!draft?.text) return null;
   if (session.draft.kind === 'sold') return draft;
-  const current = reconcileCommercialDraft(draft, session.vehicle);
+  const current = reconcileCommercialDraft(draft, textVehicle(session, key));
   return { ...draft, ...current, text: current.text ?? draft.text };
 }
 
-function offerKey(offer) {
-  return JSON.stringify([offer?.currency, offer?.priceKey, offer?.downPaymentKey, offer?.transferIncluded]);
+function textVehicle(session, key) {
+  return key === 'copy' && session.draft.kind === 'available'
+    ? commercialVehicle(session.row, { modality: postMode(session.draft.data) || session.mode })
+    : session.vehicle;
 }
 
-function validateText(session, text, key) {
+function offerKey(offer) {
+  return JSON.stringify([offer?.currency, offer?.priceKey, offer?.downPaymentKey, offer?.transferIncluded, offer?.modality]);
+}
+
+function validateText(session, text, key, vehicle = session.vehicle) {
   if (!String(text).trim()) throw new Error('Escribí el texto antes de guardarlo o copiarlo.');
   if (session.draft.kind === 'sold') {
     const issues = validateSoldCommercialCopy(text);
     if (issues.length) throw new Error(issues.join(' '));
-    const sale = soldIdentity(session.vehicle, session.draft.data.gender);
+    const sale = soldIdentity(vehicle, session.draft.data.gender);
     if (!sale || new RegExp('\\b' + (sale.label === 'VENDIDA' ? 'vendido' : 'vendida') + '\\b', 'i').test(text)) {
       throw new Error('Revisá que la concordancia del copy coincida con la pieza.');
     }
     return;
   }
-  const offer = session.vehicle.offer;
-  const checked = reconcileCommercialDraft({ text, offer, kind: key === 'copy' ? 'copy' : 'scripts' }, session.vehicle);
+  const checked = reconcileCommercialDraft({ text, offer: vehicle.offer, kind: key === 'copy' ? 'copy' : 'scripts' }, vehicle);
   if (checked.issues.length) throw new Error(checked.issues.join(' '));
   if (checked.conflict) throw new Error(checked.conflict.message);
 }
@@ -128,7 +159,8 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
   }
 
   function normalizeVehicle(row, draft) {
-    return commercialVehicle(draft.kind === 'sold' ? (draft.sale_snapshot || row) : row, { modality: draft.data.mode });
+    return draft.kind === 'sold' ? commercialVehicle(draft.sale_snapshot || row)
+      : commercialVehicle(row, { modality: knownMode(row, draft.data) });
   }
 
   async function refreshForm(vehicle) {
@@ -146,7 +178,7 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
     modeInput.disabled = true;
     try {
       const draft = await loadDraft(vehicle.id);
-      if (formVehicle === expected) modeInput.value = draft?.data?.mode || '';
+      if (formVehicle === expected) modeInput.value = knownMode(vehicle, draft?.data || {});
     } catch (error) {
       if (formVehicle === expected) say(formNotice, errorMessage(error), true);
     } finally {
@@ -192,16 +224,21 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
     return photos.includes(wanted) ? wanted : photos[0] || '';
   }
 
-  function canRender(session) {
+  function canRender(session, vehicle = session.vehicle, mode = postMode(session.draft.data)) {
     if (!selectedPhoto(session)) return false;
     return session.draft.kind === 'sold'
-      ? Boolean(soldIdentity(session.vehicle, session.draft.data.gender))
-      : Boolean(session.draft.data.mode && session.vehicle.offer.complete);
+      ? Boolean(soldIdentity(vehicle, session.draft.data.gender))
+      : Boolean(mode && vehicle.offer.complete);
   }
 
-  async function picture(session, format) {
-    if (!canRender(session)) throw new Error('La pieza necesita una foto y los datos comerciales correspondientes.');
-    const { vehicle, draft } = session;
+  function artworkVehicle(session, mode = postMode(session.draft.data)) {
+    return session.draft.kind === 'available' ? commercialVehicle(session.row, { modality: mode }) : session.vehicle;
+  }
+
+  async function picture(session, format, mode = postMode(session.draft.data)) {
+    const vehicle = artworkVehicle(session, mode);
+    if (!canRender(session, vehicle, mode)) throw new Error('La pieza necesita una foto y los datos comerciales correspondientes.');
+    const { draft } = session;
     const sale = soldIdentity(vehicle, draft.data.gender);
     const identity = vehicle.identityName || vehicle.name;
     const detail = draft.kind === 'sold' ? String(vehicle.year ?? '') : [
@@ -209,9 +246,9 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       Number.isFinite(vehicle.km) ? new Intl.NumberFormat('es-AR').format(vehicle.km) + ' km' : '',
       session.row.transmission,
     ].filter(value => value !== null && value !== undefined && value !== '').join(' · ');
-    return renderCommercialPiece({
+    const options = {
       kind: draft.kind,
-      mode: draft.data.mode || 'own',
+      mode: mode || 'own',
       format,
       title: identity,
       detail,
@@ -221,7 +258,17 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       photoUrl: selectedPhoto(session),
       crop: session.crops[format],
       benefits: { rto: vehicle.rtoConfirmed, service: vehicle.serviceConfirmed },
-    });
+    };
+    const signature = JSON.stringify(options);
+    let cached = session.pictures[format];
+    if (cached?.signature !== signature) {
+      cached = { signature, result: renderCommercialPiece(options) };
+      session.pictures[format] = cached;
+      cached.result.catch(() => {
+        if (session.pictures[format] === cached) delete session.pictures[format];
+      });
+    }
+    return cached.result;
   }
 
   async function paint(session, format) {
@@ -242,6 +289,18 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
     }
   }
 
+  function generationButton(session, label, command, value, key, emphasis) {
+    const pending = session.requests.has(key) || (['A', 'B'].includes(key) && session.requests.has('pair'))
+      || (key === 'pair' && ['A', 'B'].some(variant => session.requests.has(variant)));
+    return button(label, command, value, emphasis, pending ? ' aria-disabled="true" aria-busy="true"' : '');
+  }
+
+  function generationError(session, key) {
+    const error = session.generationErrors.get(key);
+    return error ? '<div class="cc-conflict"><p role="alert">' + escape(error)
+      + '</p>' + generationButton(session, 'Reintentar', 'retry-generation', key, key) + '</div>' : '';
+  }
+
   function textCard(session, key, name) {
     const displayed = displayedDraft(session, key);
     const editing = session.edits.has(key);
@@ -257,24 +316,27 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       : displayed ? '<p class="cc-text">' + escape(displayed.text) + '</p>' : '<p class="cc-empty">Borrador pendiente.</p>';
     const actions = editing
       ? button('Guardar', 'save-text', key, 'primary')
-        + button(key === 'copy' ? 'Regenerar copy' : 'Regenerar', 'generate', key)
-        + button('Cancelar edición', 'cancel-edit', key)
-      : button('Editar', 'edit', key) + button(displayed ? (key === 'copy' ? 'Regenerar copy' : 'Regenerar') : 'Generar', 'generate', key)
-        + (displayed ? button(key === 'copy' ? 'Copiar texto' : 'Copiar', 'copy', key) : '');
+        + button('Cancelar', 'cancel-edit', key)
+      : button('Editar', 'edit', key)
+        + generationButton(session, key === 'copy' ? 'Regenerar copy' : 'Regenerar guion', 'generate', key, key)
+        + button('Copiar texto', 'copy', key, 'ghost', displayed ? '' : ' disabled');
     return '<article class="cc-card"><h3>' + name + '</h3>' + prompt + text + '<div class="cc-button-row">' + actions + '</div>'
       + (proposal ? '<section class="cc-proposal"><h4>Propuesta</h4><p class="cc-text">' + escape(proposal.text)
-        + '</p><div class="cc-button-row">' + button('Aplicar propuesta', 'apply', key, 'primary')
-        + button('Conservar texto anterior', 'discard', key) + '</div></section>' : '') + '</article>';
+        + '</p><div class="cc-button-row">' + generationButton(session, 'Generar otra', 'generate', key, key, 'soft')
+        + button('Aplicar propuesta', 'apply', key, 'primary')
+        + button('Conservar texto anterior', 'discard', key) + '</div></section>' : '')
+      + generationError(session, key) + '</article>';
   }
 
-  function artworkForm(session) {
+  function artworkForm(session, stale = false) {
     const photos = photosFor(session);
     const selected = selectedPhoto(session);
     if (!photos.length) return '<p class="cc-empty">La unidad necesita una foto guardada para generar las piezas.</p>';
     if (!canRender(session)) return '';
     const gallery = photos.map((url, index) =>
       '<button type="button" class="cc-photo" data-cc-command="photo" data-value="' + index + '" aria-label="Usar foto ' + (index + 1)
-      + '" aria-pressed="' + (url === selected) + '"><img src="' + escape(url) + '" alt="" loading="lazy"></button>').join('');
+      + '" aria-pressed="' + (url === selected) + '"' + (stale ? ' disabled' : '')
+      + '><img src="' + escape(url) + '" alt="" loading="lazy"></button>').join('');
     const frames = formats.map(format => {
       const crop = session.crops[format.id];
       const slider = (key, label, min, max) =>
@@ -282,9 +344,9 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
         + '" data-cc-format="' + format.id + '" data-cc-crop="' + key + '"></label>';
       return '<article class="cc-card"><div class="cc-preview-heading"><h3>' + format.name + '</h3><span>' + format.size
         + '</span></div><div class="cc-preview-slot" data-cc-preview="' + format.id + '">Preparando vista previa…</div>'
-        + '<details' + (session.cropOpen.has(format.id) ? ' open' : '') + ' data-cc-crop-panel="' + format.id + '"><summary>Ajustar encuadre</summary>'
+        + (stale ? '' : '<details' + (session.cropOpen.has(format.id) ? ' open' : '') + ' data-cc-crop-panel="' + format.id + '"><summary>Ajustar encuadre</summary>'
         + slider('zoom', 'Acercar', 1, 2.5) + slider('x', 'Horizontal', -1, 1) + slider('y', 'Vertical', -1, 1)
-        + '</details><div class="cc-button-row">' + button('Descargar JPG', 'download', format.id, 'soft') + '</div></article>';
+        + '</details>') + '<div class="cc-button-row">' + button('Descargar JPG', 'download', format.id, 'soft', stale ? ' disabled' : '') + '</div></article>';
     }).join('');
     return '<div class="cc-gallery" aria-label="Fotos de la unidad">' + gallery + '</div><div class="cc-preview-grid">' + frames + '</div>';
   }
@@ -296,91 +358,219 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
     title.textContent = sold ? 'Material de venta' : 'Contenido comercial';
     subtitle.textContent = session.vehicle.name;
     const offer = session.vehicle.offer;
-    const mode = session.draft.data.mode;
     const settings = sold ? (sale ? '<p class="cc-offer"><strong>' + sale.label + '</strong></p>'
       : '<label class="cc-mode">Leyenda de venta<select class="select" data-cc-gender><option value="">Elegí la concordancia</option>'
         + '<option value="VENDIDO">VENDIDO</option><option value="VENDIDA">VENDIDA</option></select></label>')
-      : '<div class="cc-offer"><label class="cc-mode">Modalidad<select class="select" data-cc-modal-mode><option value="" disabled>Elegí la modalidad</option>'
-        + '<option value="own"' + (mode === 'own' ? ' selected' : '') + '>Vehículo propio</option>'
-        + '<option value="consignment"' + (mode === 'consignment' ? ' selected' : '') + '>En consignación</option></select></label>'
-        + '<p><strong>Precio final</strong> ' + escape(offer.priceText || 'Pendiente')
+      : '<div class="cc-offer"><p><strong>Precio final</strong> ' + escape(offer.priceText || 'Pendiente')
         + '</p><p><strong>Entrega mínima</strong> ' + escape(offer.downPaymentText || 'Pendiente') + '</p></div>';
-    const tabs = sold ? '' : '<div class="cc-tabs" aria-label="Piezas comerciales">'
+    const tabs = sold ? '' : '<div class="cc-tabs" role="group" aria-label="Piezas comerciales">'
       + ['scripts', 'post'].map(tab => '<button type="button" class="btn btn-ghost" data-cc-command="tab" data-value="'
         + tab + '" aria-pressed="' + (tab === session.tab) + '">' + (tab === 'scripts' ? 'Guiones A/B' : 'Portadas y copy') + '</button>').join('') + '</div>';
     let content = '';
     if (sold && !sale) content = '<p class="cc-empty">El tipo de vehículo requiere confirmar la concordancia del material.</p>';
-    else if (!sold && !offer.complete) content = '<p class="cc-conflict">' + escape(offer.issues.join(' ')) + '</p>';
-    else if (!sold && session.tab === 'post' && !mode) content = '<p class="cc-empty">Elegí la modalidad para generar las portadas y el copy.</p>';
     else if (session.tab === 'scripts') {
-      content = (session.draft.data.A?.text || session.draft.data.B?.text ? '' : '<div class="cc-button-row">'
-        + button('Generar guiones A/B', 'generate', 'pair', 'primary') + '</div>')
-        + '<div class="cc-script-grid">' + textCard(session, 'A', 'Guion A') + textCard(session, 'B', 'Guion B') + '</div>';
-    } else content = artworkForm(session) + textCard(session, 'copy', 'Copy de la publicación');
+      content = !offer.complete ? '<p class="cc-conflict">' + escape(offer.issues.join(' ')) + '</p>'
+        : (session.draft.data.A?.text && session.draft.data.B?.text ? '' : '<div class="cc-button-row">'
+          + generationButton(session, 'Generar guiones A/B', 'generate', 'pair', 'pair', 'primary') + '</div>')
+          + generationError(session, 'pair')
+          + '<div class="cc-script-grid">' + textCard(session, 'A', 'Guion A') + textCard(session, 'B', 'Guion B') + '</div>';
+    } else if (sold) {
+      content = artworkForm(session) + textCard(session, 'copy', 'Copy de la publicación');
+    } else {
+      const mode = session.mode;
+      const generatedMode = postMode(session.draft.data);
+      const stale = Boolean(generatedMode && generatedMode !== mode);
+      const ready = Boolean(mode && offer.complete && selectedPhoto(session));
+      const options = Object.entries(modeLabels).map(([value, label]) =>
+        '<option value="' + value + '"' + (mode === value ? ' selected' : '') + '>' + label + '</option>').join('');
+      content = '<div class="cc-generation-controls"><label class="cc-mode">Modalidad<select class="select" data-cc-modal-mode>'
+        + '<option value="" disabled' + (mode ? '' : ' selected') + '>Elegí la modalidad</option>'
+        + options + '</select></label>'
+        + (ready ? generationButton(session, 'Generar', 'generate-post', '', 'post', 'primary')
+          : button('Generar', 'generate-post', '', 'primary', ' disabled')) + '</div>'
+        + generationError(session, 'post');
+      if (!offer.complete) content += '<p class="cc-conflict">' + escape(offer.issues.join(' ')) + '</p>';
+      if (!mode) content += '<p class="cc-empty">Elegí la modalidad para generar las portadas y el copy.</p>';
+      if (!selectedPhoto(session)) content += '<p class="cc-empty">La unidad necesita una foto guardada para generar las piezas.</p>';
+      if (generatedMode) {
+        if (stale) {
+          content += '<p class="cc-conflict">Estas piezas corresponden a <strong>' + modeLabels[generatedMode]
+            + '</strong>. Pulsá Generar para preparar la modalidad elegida.</p>';
+        } else {
+          content += '<p class="cc-offer"><strong>Piezas generadas</strong> ' + modeLabels[generatedMode] + '</p>';
+        }
+        if (offer.complete && selectedPhoto(session)) content += artworkForm(session, stale);
+        if (stale) {
+          const previousText = displayedDraft(session, 'copy');
+          if (previousText?.text) content += '<article class="cc-card"><h3>Copy de la publicación anterior</h3><p class="cc-text">'
+            + escape(previousText.text) + '</p></article>';
+        } else content += textCard(session, 'copy', 'Copy de la publicación');
+      }
+    }
+    const focused = body.contains(document.activeElement) && document.activeElement;
     body.innerHTML = settings + tabs + content;
+    if (focused) {
+      const focusTarget = Array.from(body.querySelectorAll('[data-cc-command], [data-cc-modal-mode], [data-cc-gender], [data-cc-edit], [data-cc-crop]'))
+        .find(element => JSON.stringify(element.dataset) === JSON.stringify(focused.dataset));
+      const key = focused.dataset.value || focused.dataset.ccEdit;
+      const fallback = key === 'post' ? body.querySelector('[data-cc-command="generate-post"]')
+        : body.querySelector('[data-cc-command="generate"][data-value="' + key + '"]');
+      (focusTarget || fallback)?.focus({ preventScroll: true });
+      if (focused instanceof HTMLTextAreaElement && focusTarget instanceof HTMLTextAreaElement) {
+        focusTarget.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+      }
+    }
     if (session.tab !== 'scripts') for (const format of formats) void paint(session, format.id);
   }
 
-  async function generate(session, key, propose = true) {
-    if (!await fresh(session)) return;
-    if (session.draft.kind === 'sold') {
-      const version = Number(session.draft.data.copy?.version || 0) + (propose ? 1 : 0);
-      const text = makeSoldCopy(session.vehicle, session.draft.data.gender, saleUrl(config), version);
-      if (!text) throw new Error('Elegí la concordancia para generar el copy de venta.');
-      const piece = { text, version };
-      if (propose && (session.draft.data.copy?.text || session.edits.has('copy'))) session.proposals.set('copy', piece);
-      else await persist(session, { copy: piece });
-      return;
-    }
-    if (!session.vehicle.offer.complete) throw new Error('Completá el precio final y la entrega mínima en la ficha.');
-    if (key === 'copy' && !session.draft.data.mode) throw new Error('Elegí la modalidad de la unidad.');
+  function queueSave(session, task) {
+    const turn = session.writes.then(task);
+    session.writes = turn.catch(() => {});
+    return turn;
+  }
 
-    const variants = key === 'pair' ? ['A', 'B'] : [key];
-    const other = key === 'A' ? 'B' : key === 'B' ? 'A' : '';
+  function initialSoldCopy(session) {
+    const text = makeSoldCopy(session.vehicle, session.draft.data.gender, saleUrl(config));
+    if (!text) throw new Error('Elegí la concordancia para generar el copy de venta.');
+    if (!session.draft.data.copy?.text) return persist(session, { copy: { text } });
+  }
+
+  function copyWork(session, mode) {
+    if (mode !== postMode(session.draft.data)) return session.otherCopyWork.get(mode) || {};
+    return {
+      edit: session.edits.get('copy'),
+      proposal: session.proposals.get('copy'),
+      previous: session.lastProposals.get('copy'),
+    };
+  }
+
+  function restoreCopyWork(session, work) {
+    for (const [map, value] of [
+      [session.edits, work.edit], [session.proposals, work.proposal], [session.lastProposals, work.previous],
+    ]) {
+      if (value == null) map.delete('copy');
+      else map.set('copy', value);
+    }
+  }
+
+  function generationContext(session, variants, mode) {
+    const summarize = piece => piece?.text ? { text: piece.text, angle: piece.angle } : undefined;
+    return Object.fromEntries(variants.map(variant => {
+      const other = variant === 'A' ? 'B' : variant === 'B' ? 'A' : '';
+      const post = variant === 'copy' && session.draft.kind === 'available';
+      const work = post ? copyWork(session, mode) : {
+        proposal: session.proposals.get(variant), previous: session.lastProposals.get(variant),
+      };
+      return [variant, {
+        current: summarize(post ? publicationCopy(session.draft.data, mode) : displayedDraft(session, variant)),
+        previous: summarize(work.proposal || work.previous),
+        other: other ? summarize(displayedDraft(session, other)) : undefined,
+      }];
+    }));
+  }
+
+  async function invokeGenerator(session, variants, kind, mode) {
     const { data, error } = await db.functions.invoke('vehicle-commercial-content', {
       body: {
         vehicle_id: session.id,
-        kind: key === 'copy' ? 'copy' : 'scripts',
-        variants: key === 'copy' ? undefined : variants,
-        avoid_angle: other ? session.draft.data[other]?.angle : undefined,
-        previous_angle: session.draft.data[key]?.angle,
+        kind,
+        variants: kind === 'scripts' ? variants : undefined,
+        mode: kind === 'copy' ? mode : undefined,
+        context: generationContext(session, variants, mode),
       },
     });
     if (error) {
       const details = await error.context?.json?.().catch(() => null);
       throw new Error(details?.error || 'No se pudo generar el texto. Volvé a intentar.');
     }
-    if (!current(session) || !await fresh(session)) return;
-    if (data?.revision != null && data.revision !== session.draft.revision) {
+    if (!data || data.source === 'fallback') throw new Error('El generador no devolvió una propuesta. Volvé a intentar.');
+    return data;
+  }
+
+  async function applyGeneration(session, key, request, data) {
+    const { mode, valid, variants, kind, revision } = request;
+    if (!valid() || !await fresh(session) || !valid()) return;
+    if (key === 'copy' && kind === 'copy' && mode !== postMode(session.draft.data)) return;
+    if (data.draft_id && data.draft_id !== session.draft.id
+      || data.revision != null && (data.revision < revision || data.revision > session.draft.revision)) {
       throw new Error('El borrador cambió durante la generación. Volvé a intentar con la versión actual.');
     }
-    if (!session.vehicle.offer.complete) throw new Error('La oferta cambió. Completá los importes en la ficha.');
-    const created = {};
-    for (const variant of variants) {
-      const piece = createCommercialDraft(data?.pieces?.[variant], session.vehicle);
-      if (!piece?.text) throw new Error('La respuesta no incluyó un borrador utilizable. Volvé a intentar.');
-      validateText(session, piece.text, variant);
-      created[variant] = piece;
-    }
-    if (key !== 'pair' && propose && (session.draft.data[key]?.text || session.edits.has(key))) {
-      session.proposals.set(key, created[key]);
-    } else {
-      for (const variant of variants) {
-        if (session.draft.data[variant]?.text || session.edits.has(variant)) {
-          session.proposals.set(variant, created[variant]);
-          delete created[variant];
-        }
+    const vehicle = kind === 'copy' ? artworkVehicle(session, mode) : session.vehicle;
+    if (kind !== 'sold_copy' && !vehicle.offer.complete) throw new Error('La oferta cambió. Completá los importes en la ficha.');
+    const pieces = Object.fromEntries(variants.map(variant => {
+      const raw = data.pieces?.[variant];
+      const piece = kind === 'sold_copy' ? raw : createCommercialDraft(raw, vehicle);
+      if (!piece?.text) throw new Error('La respuesta no incluyó una propuesta utilizable.');
+      validateText(session, piece.text, variant, vehicle);
+      return [variant, piece];
+    }));
+    if (key === 'post') {
+      const oldMode = postMode(session.draft.data);
+      const targetWork = copyWork(session, mode);
+      const saved = publicationCopy(session.draft.data, mode);
+      const proposal = Boolean(saved?.text || targetWork.edit != null);
+      const oldWork = copyWork(session, oldMode);
+      if (!await persist(session, publicationPatch(session.draft.data, mode, proposal ? saved || null : pieces.copy))) return;
+      if (oldMode !== mode) {
+        if (oldMode) session.otherCopyWork.set(oldMode, oldWork);
+        restoreCopyWork(session, targetWork);
       }
-      if (Object.keys(created).length) await persist(session, created);
+      if (proposal && valid()) session.proposals.set('copy', pieces.copy);
+      if (formVehicle?.id === session.id) modeInput.value = mode;
+      return;
     }
-    if (data?.notice) say(notice, data.notice);
+
+    const additions = {};
+    for (const variant of variants) {
+      if (session.draft.data[variant]?.text || session.edits.has(variant)) session.proposals.set(variant, pieces[variant]);
+      else additions[variant] = pieces[variant];
+    }
+    if (Object.keys(additions).length) await persist(session, additions);
+  }
+
+  async function generate(session, key) {
+    if (!current(session) || session.requests.has(key)) return;
+    if (['A', 'B'].includes(key) && session.requests.has('pair')
+      || key === 'pair' && ['A', 'B'].some(variant => session.requests.has(variant))) return;
+    const publication = key === 'copy' || key === 'post';
+    const kind = !publication ? 'scripts' : session.draft.kind === 'sold' ? 'sold_copy' : 'copy';
+    const mode = kind === 'copy' ? session.mode : '';
+    if (kind === 'copy' && (!mode || key === 'copy' && mode !== postMode(session.draft.data))) return;
+    const variants = key === 'pair' ? ['A', 'B'] : publication ? ['copy'] : [key];
+    const request = { mode, variants, kind, revision: session.draft.revision };
+    request.valid = () => current(session) && session.requests.get(key) === request;
+    session.requests.set(key, request);
+    session.generationErrors.delete(key);
+    say(notice, key === 'post' ? 'Generando portadas y copy…' : 'Generando texto…');
+    render(session);
+    try {
+      const ready = await queueSave(session, () => request.valid() && fresh(session));
+      if (!ready || !request.valid()) return;
+      request.revision = session.draft.revision;
+      if (kind !== 'sold_copy' && !session.vehicle.offer.complete) throw new Error('Completá el precio final y la entrega mínima en la ficha.');
+      const response = await invokeGenerator(session, variants, kind, mode);
+      if (!request.valid()) return;
+      if (key === 'post') await Promise.all(formats.map(({ id }) => picture(session, id, mode)));
+      if (request.valid()) await queueSave(session, () => applyGeneration(session, key, request, response));
+    } catch (error) {
+      if (request.valid()) session.generationErrors.set(key, errorMessage(error));
+    } finally {
+      if (request.valid()) {
+        session.requests.delete(key);
+        if (!session.requests.size && !session.busy) say(notice);
+        render(session);
+      }
+    }
   }
 
   function sessionFor(id, row, draft, tab) {
     return {
       id, row, draft, vehicle: normalizeVehicle(row, draft),
       tab: draft.kind === 'sold' ? 'sold' : tab === 'scripts' ? 'scripts' : 'post',
-      edits: new Map(), proposals: new Map(), paint: {}, cropOpen: new Set(), busy: false,
+      mode: knownMode(row, draft.data),
+      edits: new Map(), proposals: new Map(), lastProposals: new Map(), otherCopyWork: new Map(),
+      generationErrors: new Map(), requests: new Map(), writes: Promise.resolve(),
+      paint: {}, pictures: {}, cropOpen: new Set(), busy: false,
       crops: Object.fromEntries(formats.map(({ id }) => [id, { ...defaultCrop, ...draft.data.crops?.[id] }])),
     };
   }
@@ -388,17 +578,15 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
   async function work(session, task, message = '') {
     if (!current(session) || session.busy) return;
     session.busy = true;
-    body.setAttribute('aria-busy', 'true');
     say(notice, message);
     try {
-      await task();
+      await queueSave(session, task);
       if (current(session) && notice.textContent === message) say(notice);
     } catch (error) {
       if (current(session)) say(notice, errorMessage(error), true);
     } finally {
       if (current(session)) {
         session.busy = false;
-        body.removeAttribute('aria-busy');
         render(session);
       }
     }
@@ -421,13 +609,10 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       active = session;
       say(notice);
       render(session);
-      const canGenerate = draft.kind === 'sold'
-        ? soldIdentity(session.vehicle, draft.data.gender)
-        : session.vehicle.offer.complete && (session.tab === 'scripts' || draft.data.mode);
-      if (canGenerate && session.tab === 'scripts' && !draft.data.A?.text && !draft.data.B?.text) {
-        await work(session, () => generate(session, 'pair'), 'Generando guiones A/B…');
-      } else if (canGenerate && session.tab !== 'scripts' && !draft.data.copy?.text) {
-        await work(session, () => generate(session, 'copy', false), 'Generando el copy…');
+      if (session.tab === 'scripts' && session.vehicle.offer.complete && !draft.data.A?.text && !draft.data.B?.text) {
+        void generate(session, 'pair');
+      } else if (draft.kind === 'sold' && soldIdentity(session.vehicle, draft.data.gender) && !draft.data.copy?.text) {
+        void work(session, () => initialSoldCopy(session), 'Preparando el material de venta…');
       }
     } catch (error) {
       if (current(request)) say(notice, errorMessage(error), true);
@@ -476,9 +661,9 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
   });
 
   dialog.addEventListener('close', () => {
+    if (dialog.open) return;
     active = null;
     body.replaceChildren();
-    body.removeAttribute('aria-busy');
   });
   body.addEventListener('toggle', event => {
     const panel = event.target.dataset?.ccCropPanel;
@@ -492,33 +677,43 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
   });
   body.addEventListener('change', event => {
     const session = active;
-    if (!session?.draft || session.busy) return;
+    if (!session?.draft) return;
     const input = event.target;
     const value = input.value;
+    if (input.hasAttribute('data-cc-modal-mode') && modeLabels[value]) {
+      session.mode = value;
+      for (const key of ['post', 'copy']) {
+        session.requests.delete(key);
+        session.generationErrors.delete(key);
+      }
+      if (!session.requests.size && !session.busy) say(notice);
+      render(session);
+      return;
+    }
+    if (session.busy) return;
     const { ccCrop, ccFormat } = input.dataset;
     if (ccCrop) void work(session, async () => {
       if (!await fresh(session)) return;
       const crops = { ...session.crops, [ccFormat]: { ...session.crops[ccFormat], [ccCrop]: Number(value) } };
       if (await persist(session, { crops, ...(session.draft.kind === 'sold' ? { artwork: 'pending' } : {}) })) session.crops = crops;
     });
-    if (input.hasAttribute('data-cc-modal-mode') && value) void work(session, async () => {
-      if (!await fresh(session) || !await persist(session, { mode: value })) return;
-      if (formVehicle?.id === session.id) modeInput.value = value;
-      if (session.tab === 'post' && session.vehicle.offer.complete) await generate(session, 'copy');
-    }, 'Actualizando la modalidad…');
     if (input.hasAttribute('data-cc-gender') && value) void work(session, async () => {
       if (!await fresh(session) || !await persist(session, { gender: value })) return;
-      await generate(session, 'copy', false);
+      await initialSoldCopy(session);
     }, 'Preparando el material de venta…');
   });
   body.addEventListener('click', event => {
     const control = event.target.closest('[data-cc-command]');
     const session = active;
-    if (!control || !session?.draft || session.busy) return;
+    if (!control || !session?.draft || control.getAttribute('aria-disabled') === 'true') return;
     const { ccCommand: action, value: key } = control.dataset;
     if (action === 'tab') {
       session.tab = key;
       render(session);
+      return;
+    }
+    if (action === 'generate' || action === 'generate-post' || action === 'retry-generation') {
+      void generate(session, action === 'generate-post' ? 'post' : key);
       return;
     }
     if (action === 'edit') {
@@ -528,6 +723,13 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       return;
     }
     if (action === 'cancel-edit' || action === 'discard') {
+      if (action === 'discard') {
+        const rejected = session.proposals.get(key);
+        if (rejected) session.lastProposals.set(key, rejected);
+        session.requests.delete(key);
+        session.generationErrors.delete(key);
+        if (!session.requests.size && !session.busy) say(notice);
+      }
       (action === 'cancel-edit' ? session.edits : session.proposals).delete(key);
       render(session);
       return;
@@ -536,23 +738,29 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       void paint(session, key);
       return;
     }
+    if (session.busy) return;
+    const publication = session.draft.kind === 'available' && (key === 'copy' || action === 'download' || action === 'photo');
+    const selection = session.mode;
+    const publicationIsCurrent = () => !publication || selection === session.mode && selection === postMode(session.draft.data);
+    const selectionDraft = action === 'apply' ? session.proposals.get(key) : null;
+    const editedValue = session.edits.get(key);
     void work(session, async () => {
-      if (action === 'generate') return generate(session, key);
-      const oldOffer = offerKey(session.vehicle.offer);
-      if (!await fresh(session)) return;
+      const oldOffer = offerKey(textVehicle(session, 'copy').offer);
+      if (!await fresh(session) || !publicationIsCurrent()) return;
+      const vehicle = textVehicle(session, key);
       if (action === 'photo') {
         const photoUrl = photosFor(session)[Number(key)];
         const crops = { feed: { ...defaultCrop }, story: { ...defaultCrop } };
         if (photoUrl && await persist(session, { photoUrl, crops, ...(session.draft.kind === 'sold' ? { artwork: 'pending' } : {}) })) session.crops = crops;
       }
       if (action === 'download') {
-        if (oldOffer !== offerKey(session.vehicle.offer) && session.draft.kind === 'available') {
+        if (oldOffer !== offerKey(textVehicle(session, 'copy').offer) && session.draft.kind === 'available') {
           say(notice, 'Actualicé los importes en ambas piezas. Revisá las vistas y volvé a descargar.');
           return;
         }
         const result = await picture(session, key);
-        if (!await fresh(session)) return;
-        if (oldOffer !== offerKey(session.vehicle.offer) && session.draft.kind === 'available') {
+        if (!await fresh(session) || !publicationIsCurrent()) return;
+        if (oldOffer !== offerKey(textVehicle(session, 'copy').offer) && session.draft.kind === 'available') {
           say(notice, 'La oferta cambió durante la exportación. Revisá las vistas actualizadas antes de descargar.');
           return;
         }
@@ -564,38 +772,40 @@ export function createCommercialContent({ db, getVehicle, config, dialog, formEn
       if (action === 'copy') {
         const piece = displayedDraft(session, key);
         if (piece?.conflict) throw new Error('Confirmá los importes vigentes en la tarjeta antes de copiar.');
-        validateText(session, piece?.text || '', key);
+        validateText(session, piece?.text || '', key, vehicle);
         await writeClipboard(piece.text, dialog);
         say(notice, 'Texto copiado.');
       }
       if (action === 'correct-offer') {
         const original = session.draft.data[key];
-        const corrected = correctCommercialDraft(original, session.vehicle);
+        const corrected = correctCommercialDraft(original, vehicle);
         if (corrected.conflict || corrected.issues.length) throw new Error('Ajustá los importes en el editor y guardá el texto.');
-        validateText(session, corrected.text, key);
+        validateText(session, corrected.text, key, vehicle);
         if (await persist(session, { [key]: { ...original, text: corrected.text, offer: corrected.offer } })) {
           say(notice, 'Importes actualizados.');
         }
       }
       if (action === 'save-text' || action === 'apply') {
-        const proposal = session.proposals.get(key);
+        const proposal = selectionDraft;
         let piece = action === 'apply' ? proposal : {
-          ...session.draft.data[key], text: session.edits.get(key)?.trim(),
-          offer: session.draft.kind === 'available' ? session.vehicle.offer : undefined,
+          ...session.draft.data[key], text: editedValue?.trim(),
+          kind: key === 'copy' ? session.draft.kind === 'sold' ? 'sold_copy' : 'copy' : 'scripts',
+          offer: session.draft.kind === 'available' ? vehicle.offer : undefined,
         };
         if (action === 'apply' && proposal && session.draft.kind === 'available') {
-          const reconciled = reconcileCommercialDraft(proposal, session.vehicle);
+          const reconciled = reconcileCommercialDraft(proposal, vehicle);
           if (reconciled.conflict) throw new Error('La oferta cambió. Regenerá la propuesta con los importes actuales.');
           piece = { ...proposal, text: reconciled.text, offer: reconciled.offer };
         }
-        validateText(session, piece?.text || '', key);
+        validateText(session, piece?.text || '', key, vehicle);
         if (await persist(session, { [key]: piece })) {
-          session.edits.delete(key);
-          session.proposals.delete(key);
+          if (proposal && action === 'apply') session.lastProposals.set(key, proposal);
+          if (session.edits.get(key) === editedValue) session.edits.delete(key);
+          if (action === 'apply' && session.proposals.get(key) === selectionDraft) session.proposals.delete(key);
           say(notice, 'Borrador guardado.');
         }
       }
-    }, action === 'generate' ? 'Generando…' : '');
+    });
   });
 
   return { open, prepareSale, refreshForm };

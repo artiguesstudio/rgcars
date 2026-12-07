@@ -3,6 +3,8 @@ const DOWN_PAYMENT_TOKEN = '{{entrega_minima}}';
 const STOCK_URL = 'https://rgcars.com.ar/index.html#explorar-stock';
 const UNSUPPORTED_CLAIMS = /\b(?:rto|services?|garantias?|cuotas?|financiacion|mantenimiento|posventa|kilometraje)\b|\b\d+\s*km\b|\bkm\s*\d+/;
 const TRANSFER_CLAIMS = /\b(?:transferencia|transferido|transferida)\b/;
+const FIELD_READOUT = /\b(?:que (?:motor|caja|combustible|equipamiento) (?:buscas|preferis|elegis)|el (?:tipo de combustible|color) es|la transmision es|cuanto pesa (?:el|la))\b/;
+const DIRECT_CTA = /\b(?:escribime|escribinos|mandame|mandanos|contactanos|llamanos|hablame|hablanos|consultame|consultanos|veni|pasa|agenda|coordina|coordinen|pedime|pedinos|miralas|miralos|encontra|conoce|consulta(?=\s+(?:el|las|los|por)\b)|visita(?=\s+(?:el|nuestra|nuestro)\b)|mira(?=\s+.{0,30}\b(?:stock|unidades)\b))\b/g;
 const MONEY_PATTERN = /(?:\b(?:USD|ARS)\s*\$?\s*|\bUS\s*\$\s*|\$\s*)(\d+(?:[.,\u00a0\u202f]\d+)*)/gi;
 
 const oneLine = (value, limit = 180) => typeof value === 'string'
@@ -85,26 +87,26 @@ function safeFact(value) {
 
 function verifiedFacts(row) {
   const facts = [];
-  const add = (key, angle, value, sentence) => {
+  const add = (key, angle, value) => {
     const exact = safeFact(typeof value === 'number' ? String(value) : value);
     if (exact && !facts.some((fact) => wordKey(fact.value) === wordKey(exact))) {
-      facts.push({ key, angle, value: exact, sentence: sentence(exact).replace(/\.+$/, '') + '.' });
+      facts.push({ key, angle, value: exact });
     }
   };
-  add('motor', 'Motor', row.engine, (value) => `Tiene motor ${value}`);
-  add('caja', 'Caja', row.transmission, (value) => `La transmisión es ${value}`);
-  add('traccion', 'Tracción', row.drivetrain, (value) => `Tiene tracción ${value}`);
+  add('motor', 'Motor', row.engine);
+  add('caja', 'Caja', row.transmission);
+  add('traccion', 'Tracción', row.drivetrain);
   const equipment = Array.isArray(row.featured_equipment) ? row.featured_equipment
     : String(row.featured_equipment ?? '').slice(0, 450).split(/[\r\n;,]+/);
   for (const [index, item] of equipment.slice(0, 5).entries()) {
-    add(`equipamiento-${index + 1}`, 'Equipamiento', item, (value) => `Cuenta con ${value}`);
+    add(`equipamiento-${index + 1}`, 'Equipamiento', item);
   }
-  add('combustible', 'Combustible', row.fuel_type, (value) => `El tipo de combustible es ${value}`);
-  add('color', 'Color', row.color, (value) => `El color es ${value}`);
+  add('combustible', 'Combustible', row.fuel_type || row.fuel);
+  add('color', 'Color', row.color);
   if (Number.isInteger(Number(row.doors)) && Number(row.doors) >= 2 && Number(row.doors) <= 6) {
-    add('puertas', 'Puertas', row.doors, (value) => `Tiene ${value} puertas`);
+    add('puertas', 'Puertas', row.doors);
   }
-  if (/^(?:19|20)\d{2}$/.test(String(row.year ?? ''))) add('anio', 'Año', row.year, (value) => `Es modelo ${value}`);
+  if (/^(?:19|20)\d{2}$/.test(String(row.year ?? ''))) add('anio', 'Año', row.year);
   return facts;
 }
 
@@ -155,14 +157,11 @@ export function soldIdentity(vehicle, choice) {
     : { gender, label: 'VENDIDO', noun: type || 'vehículo', article: 'Este' };
 }
 
-export function makeSoldCopy(vehicle, choice, stockUrl = STOCK_URL, version = 0) {
+export function makeSoldCopy(vehicle, choice, stockUrl = STOCK_URL) {
   const current = asCommercialVehicle(vehicle);
   const identity = soldIdentity(current, choice);
   if (!identity || !current.identityName) return '';
-  const next = version % 2
-    ? 'Encontrá tu próxima unidad entre las disponibles de RG Cars TDF:'
-    : 'Mirá las unidades disponibles en RG Cars TDF:';
-  return `${identity.article} ${identity.noun}, ${current.identityName}, ya está ${identity.label.toLowerCase()}.\n\n${next}\n${stockUrl}`;
+  return `${identity.article} ${identity.noun}, ${current.identityName}, ya está ${identity.label.toLowerCase()}.\n\nMirá las unidades disponibles en RG Cars TDF:\n${stockUrl}`;
 }
 
 export function validateSoldCommercialCopy(text) {
@@ -274,11 +273,22 @@ export function correctCommercialDraft(draft, vehicle) {
   return resolveDraftOffer(draft, vehicle, true);
 }
 
-function identityKeyword(vehicle) {
-  return (oneLine(vehicle.model || vehicle.identityName, 45).match(/[\p{L}\p{N}][\p{L}\p{N} -]*/u)?.[0] || 'INFO').trim().toUpperCase();
+
+export function commercialComparison(value) {
+  const text = typeof value?.text === 'string' ? value.text.slice(0, 1400) : '';
+  return {
+    text: text
+      .replace(MONEY_PATTERN, '[importe]')
+      .replace(/https?:\/\/\S+|www\.\S+/gi, '[enlace]')
+      .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, '[correo]')
+      .replace(/\+?\d[\d ()-]{8,}\d/g, '[número]')
+      .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ')
+      .trim(),
+    angle: typeof value?.angle === 'string' && /^[a-z0-9-]{1,45}$/.test(value.angle) ? value.angle : undefined,
+  };
 }
 
-export function planCommercialContent(vehicle, { kind, variants, avoidAngle, previousAngle } = {}) {
+export function planCommercialContent(vehicle, { kind, variants, avoidAngle, previousAngle, context = {} } = {}) {
   const current = asCommercialVehicle(vehicle);
   if (current.status !== 'available') throw new Error('La generación corresponde a una unidad disponible.');
   if (kind === 'copy' && !current.modality) throw new Error('Elegí la modalidad de la unidad antes de generar.');
@@ -287,70 +297,153 @@ export function planCommercialContent(vehicle, { kind, variants, avoidAngle, pre
   if (kind !== 'scripts' && kind !== 'copy') throw new Error('Elegí guiones o copy.');
 
   const labels = kind === 'copy' ? ['copy'] : [...new Set(variants || ['A', 'B'])];
-  if (!labels.length || labels.length > 2 || labels.some((label) => !['A', 'B', 'copy'].includes(label))) throw new Error('Elegí una versión válida.');
-  if (kind === 'scripts' && labels.includes('copy')) throw new Error('Elegí la versión A o B.');
-  if (kind === 'scripts' && current.facts.length < 2) throw new Error('Completá dos detalles verificables de la unidad para crear enfoques distintos.');
-  let choices = current.facts.filter((fact) => fact.key !== avoidAngle);
-  if (choices.length > labels.length && previousAngle) choices = [...choices.filter((fact) => fact.key !== previousAngle), ...choices.filter((fact) => fact.key === previousAngle)];
-  if (choices.length < labels.length) throw new Error('Completá más detalles verificables para generar un enfoque distinto.');
-  return { current, entries: labels.map((label, index) => ({ label, fact: choices[index], rephrase: choices[index].key === previousAngle })) };
-}
-
-const fallbackHooks = {
-  motor: '¿Qué motor elegís para tu próximo vehículo?', caja: '¿Qué caja preferís para manejar todos los días?',
-  traccion: '¿En qué te fijás cuando elegís la tracción?', combustible: '¿Qué combustible buscás para tu próxima unidad?',
-  color: '¿Te gusta elegir el color de tu próxima unidad?', puertas: '¿Cuántas puertas querés en tu próximo vehículo?',
-  anio: '¿El año te ayuda a decidir qué unidad ir a ver?',
-};
-
-const factSubjects = {
-  Motor: 'el motor', Caja: 'la caja', Tracción: 'la tracción', Equipamiento: 'el equipamiento',
-  Combustible: 'el combustible', Color: 'el color', Puertas: 'la cantidad de puertas', Año: 'el año',
-};
-
-function fallbackHook(fact, label, rephrase) {
-  if (rephrase) return `¿Cuánto pesa ${factSubjects[fact.angle]} al elegir tu próxima unidad?`;
-  return fallbackHooks[fact.key] || (label === 'B' ? '¿Qué equipamiento te interesa para el uso de todos los días?' : '¿Qué equipamiento buscás en tu próximo vehículo?');
-}
-
-function safeHook(value, fallback, fact) {
-  const hook = oneLine(value, 105);
-  const key = wordKey(hook);
-  if (!/^¿[^¿?!.]+\?$/.test(hook) || /[$\d{}<>#]|https?:/i.test(hook)
-    || UNSUPPORTED_CLAIMS.test(key) || TRANSFER_CLAIMS.test(key)
-    || /\b(?:toyota|etios|ford|fiesta|fiat|palio)\b/.test(key)
-    || /\b(?:consumo|rendimiento|econom|confiab|segurid|espacio|potencia|miedo|problema|falla|ahorr|durabi|manten|barat|sin riesgos?)\p{L}*/u.test(key)) return fallback;
-  const evidence = wordKey(fact.value);
-  for (const [cue, required] of [
-    [/\bbluetooth\b/, /\bbluetooth\b/],
-    [/\b(?:direccion electrica|direccion asistida)\b/, /\bdireccion\b/],
-    [/\b(?:estacion|maniobr)\p{L}*/u, /\b(?:direccion|compact[oa]|sensores|camara)\b/],
-    [/\b(?:baul|mercaderia|repart[io])\p{L}*/u, /\b(?:baul|capacidad de carga|espacio de carga)\b/],
-  ]) {
-    if (cue.test(key) && !required.test(evidence)) return fallback;
+  if (!labels.length || (kind === 'scripts' && labels.some((label) => !['A', 'B'].includes(label)))) {
+    throw new Error('Elegí una versión válida de guion.');
   }
-  return hook;
+  if (kind === 'scripts' && current.facts.length < 2) {
+    throw new Error('Completá dos detalles verificables de la unidad para crear enfoques distintos.');
+  }
+
+  const entries = labels.map((label) => {
+    const comparison = Object.fromEntries(['current', 'previous', 'other'].map((key) => [key, commercialComparison(context[label]?.[key])]));
+    comparison.current.angle ??= previousAngle;
+    comparison.other.angle ??= avoidAngle;
+    const excluded = kind === 'scripts' ? comparison.other.angle : undefined;
+    const facts = current.facts.filter((fact) => fact.key !== excluded);
+    if (!facts.length) throw new Error('Completá más detalles verificables para generar un enfoque distinto.');
+    return { label, facts, comparison };
+  });
+  return { current, kind, entries };
 }
 
-export function composeCommercialPieces(plan, hooks = {}) {
-  const { current, entries } = plan;
-  const keyword = identityKeyword(current);
-  const transfer = current.offer.transferIncluded ? ' Transferencia incluida.' : '';
-  const feminine = current.type === 'moto' || current.type === 'camioneta';
-  const seen = new Set();
-  return Object.fromEntries(entries.map(({ label, fact, rephrase }) => {
-    const fallback = fallbackHook(fact, label, rephrase);
-    const candidate = safeHook(hooks[label]?.hook, fallback, fact);
-    const hook = seen.has(wordKey(candidate)) ? fallback : candidate;
-    seen.add(wordKey(hook));
-    const name = current.identityName;
-    const template = label === 'copy'
-      ? `${hook} ${name}. ${fact.sentence}\n\nPrecio final: ${PRICE_TOKEN}\nEntrega mínima: ${DOWN_PAYMENT_TOKEN}${transfer}\n\nMandanos «${keyword}» por WhatsApp para conocer esta unidad.`
-      : `${hook} Mirá ${feminine ? 'la' : 'el'} ${name}. ${fact.sentence} Vale ${PRICE_TOKEN}.${transfer} Entrega mínima de ${DOWN_PAYMENT_TOKEN}. Escribime «${keyword}» y coordinamos para ${feminine ? 'verla' : 'verlo'}.`;
-    return [label, { template, angle: fact.key, kind: label === 'copy' ? 'copy' : 'scripts' }];
-  }));
+function cleanProposal(value, limit) {
+  if (typeof value !== 'string' || !value.trim() || value.length > limit
+    || /[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) {
+    throw new Error('La propuesta no tiene un formato de texto válido.');
+  }
+  return value.replace(/\r\n?/g, '\n').trim();
 }
 
-export function generateCommercialFallback(vehicle, options) {
-  return composeCommercialPieces(planCommercialContent(vehicle, options));
+function editorialWords(value) {
+  return wordKey(value
+    .replace(MONEY_PATTERN, '')
+    .replace(/(?:https?:\/\/|www\.)\S+/gi, '')
+    .replace(/\{\{[^{}]+\}\}|\[(?:importe|enlace|correo|número)\]/gi, ''), 1500)
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter(Boolean);
+}
+
+function similarEditorialText(left, right) {
+  const leftWords = new Set(editorialWords(left));
+  const rightWords = new Set(editorialWords(right));
+  if (!leftWords.size || !rightWords.size) return false;
+  const shared = [...leftWords].filter((word) => rightWords.has(word)).length;
+  return shared / (leftWords.size + rightWords.size - shared) >= 0.8;
+}
+
+function requireFreshProposal(text, comparison, related = []) {
+  const lastTexts = [...Object.values(comparison).map((entry) => entry.text), ...related].filter(Boolean);
+  if (lastTexts.some((prior) => similarEditorialText(text, prior))) {
+    throw new Error('La propuesta repite demasiado una redacción anterior o la de la otra tarjeta.');
+  }
+}
+
+function mentionsIdentity(text, vehicle) {
+  const key = wordKey(text, 1500);
+  const names = [vehicle.model, vehicle.identityName].map((value) => wordKey(value)).filter(Boolean);
+  return names.some((name) => key.includes(name));
+}
+
+function includesVerifiedFact(text, fact) {
+  const words = new Set(editorialWords(text));
+  const evidence = editorialWords(fact.value);
+  const usefulWords = evidence.filter((value) => value.length >= 4 || /^\d{2,}$/.test(value));
+  return (usefulWords.length ? usefulWords : evidence).some((word) => words.has(word));
+}
+
+function indicatesUnsupportedEquipment(text, facts) {
+  const key = wordKey(text, 1500);
+  const evidence = wordKey(facts.map((fact) => fact.value).join(' '), 1500);
+  return [
+    /\bbluetooth\b/, /\bdireccion (?:electrica|asistida)\b/, /\bcamara(?: de retroceso)?\b/,
+    /\bsensores(?: de estacionamiento)?\b/, /\babs\b/, /\bairbags?\b/,
+    /\b(?:apple carplay|android auto)\b/, /\b(?:control crucero|cruise control)\b/,
+  ].some((claim) => claim.test(key) && !claim.test(evidence));
+}
+
+function containsUnverifiedNumber(text, evidence) {
+  const numbers = (value) => value.match(/(?<![\p{L}\p{N}])\d+(?:[.,]\d+)*/gu) || [];
+  const known = new Set(numbers(evidence).map((value) => value.replace(',', '.')));
+  return numbers(text).some((value) => !known.has(value.replace(',', '.')));
+}
+
+function validateEditorialContent(template, rendered, kind, current, fact) {
+  const key = wordKey(rendered.text, 1500);
+  if (FIELD_READOUT.test(key) || /\b(?:gancho|cta|voz en off|acotacion)\s*:/.test(key)
+    || /https?:|www\.|(?:^|\s)[*-]\s/.test(template)
+    || indicatesUnsupportedEquipment(rendered.text, current.facts)
+    || containsUnverifiedNumber(template, [current.identityName, ...current.facts.map(({ value }) => value)].join(' '))) {
+    throw new Error('La propuesta debe partir de un beneficio real, sin fichas de campos ni equipamiento sin respaldo.');
+  }
+  if (!includesVerifiedFact(rendered.text, fact)) throw new Error('La propuesta no usa el dato verificable elegido.');
+  if (!mentionsIdentity(kind === 'copy' ? rendered.text.split(/(?<=[!?])\s+|(?<=\.)\s+(?=\p{L})/u).slice(0, 2).join(' ') : rendered.text, current)) {
+    throw new Error('La propuesta no identifica la unidad.');
+  }
+  if ((key.match(DIRECT_CTA) || []).length !== 1) throw new Error('La propuesta debe cerrar con una sola acción.');
+  if (kind === 'scripts') {
+    const count = rendered.text.split(/\s+/).length;
+    if (count < 26 || count > 54 || /#\p{L}/u.test(template)) throw new Error('El guion debe mantenerse breve y listo para decir a cámara.');
+  } else {
+    const lines = template.split('\n').map((line) => line.trim());
+    const price = lines.indexOf(`Precio final: ${PRICE_TOKEN}`);
+    const down = lines.indexOf(`Entrega mínima: ${DOWN_PAYMENT_TOKEN}`);
+    if (price < 1 || down !== price + 1 || (template.match(/#[\p{L}\p{N}_]+/gu) || []).length > 5) {
+      throw new Error('El copy debe mostrar precio final y entrega mínima en líneas separadas y tener hasta cinco hashtags.');
+    }
+  }
+  if (!roleMentions(offerMentions(rendered.text), current.offer)) {
+    throw new Error('La propuesta debe identificar por separado precio final y entrega mínima.');
+  }
+}
+
+export function composeCommercialPieces(plan, output) {
+  const { current, kind, entries } = plan;
+  const accepted = {};
+  const usedAngles = new Set();
+  for (const { label, facts, comparison } of entries) {
+    const piece = output?.[label];
+    const fact = facts.find((candidate) => candidate.key === piece?.angle);
+    if (!fact || usedAngles.has(fact.key)) {
+      throw new Error('Las propuestas deben usar datos comprobados y enfoques distintos.');
+    }
+    const template = cleanProposal(piece?.template, kind === 'scripts' ? 540 : 1400);
+    const proposal = { template, angle: fact.key, kind };
+    const rendered = createCommercialDraft(proposal, current);
+    validateEditorialContent(template, rendered, kind, current, fact);
+    requireFreshProposal(rendered.text, comparison, Object.values(accepted).map((item) => item.template));
+    usedAngles.add(fact.key);
+    accepted[label] = proposal;
+  }
+  return accepted;
+}
+
+export function composeSoldCommercialProposal(vehicle, choice, output, context = {}) {
+  const current = asCommercialVehicle(vehicle);
+  const identity = soldIdentity(current, choice);
+  if (current.status !== 'sold' || !identity || !current.identityName) {
+    throw new Error('Confirmá la concordancia y la unidad vendida antes de generar.');
+  }
+  const text = cleanProposal(output?.copy?.text, 450);
+  const key = wordKey(text, 450);
+  const otherGender = identity.gender === 'feminine' ? 'vendido' : 'vendida';
+  if (validateSoldCommercialCopy(text).length || UNSUPPORTED_CLAIMS.test(key) || TRANSFER_CLAIMS.test(key) || !mentionsIdentity(text, current)
+    || !new RegExp(`\\b${identity.label.toLowerCase()}\\b`).test(key)
+    || new RegExp(`\\b${otherGender}\\b`).test(key)
+    || !/\b(?:stock|disponibles?)\b/.test(key) || (key.match(DIRECT_CTA) || []).length !== 1
+    || containsUnverifiedNumber(text, current.identityName)
+    || /https?:|www\.|\{\{|#/.test(text)) {
+    throw new Error('El copy debe nombrar la unidad vendida con su concordancia e invitar a ver el stock, sin oferta ni enlaces ajenos.');
+  }
+  const comparison = Object.fromEntries(['current', 'previous'].map((name) => [name, commercialComparison(context[name])]));
+  requireFreshProposal(text, comparison);
+  return { copy: { kind: 'sold_copy', text: `${text}\n\n${STOCK_URL}` } };
 }
