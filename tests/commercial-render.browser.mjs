@@ -65,7 +65,9 @@ try {
       const expected = document.createElement('canvas');
       expected.width = canvas.width;
       expected.height = canvas.height;
-      const ctx = expected.getContext('2d');
+      const ctx = expected.getContext('2d', { alpha: false });
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.fillStyle = '#131313';
       ctx.fillRect(0, 0, expected.width, expected.height);
       ctx.drawImage(template, 0, 0, expected.width, expected.height);

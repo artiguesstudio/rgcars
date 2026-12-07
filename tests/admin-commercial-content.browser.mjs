@@ -175,7 +175,7 @@ async function makePage(email, viewport = { width: 1366, height: 960 }) {
       crops: saleSeeds.savedEcoCrops, photoUrl: saleSeeds.ecoPhoto };
     const manual = createDraft(rows.find(row => row.id === saleSeeds.manualCopy));
     manual.sale_snapshot.category = 'auto';
-    manual.data = { copy: { kind: 'sold_copy', origin: 'manual', text: saleSeeds.manualSaleCopy }, artwork: 'ready' };
+    manual.data = { copy: { kind: 'sold_copy', text: saleSeeds.manualSaleCopy }, artwork: 'ready' };
     const counters = new Map();
     const scriptHooks = [
       '¿Querés un auto para usar todos los días?', '¿Buscás tu próximo auto compacto?', '¿Seguís buscando un auto para moverte por la ciudad?',
@@ -479,6 +479,7 @@ async function soldFlow() {
   assert.deepEqual(await viewportPixels(), pixelsBefore);
   assert.deepEqual((await readSale(ids.ecoHistorical)).data.crops, savedEcoCrops);
   assert.equal((await readSale(ids.ecoHistorical)).id, initialHistory.id);
+  assert.equal((await readSale(ids.ecoHistorical)).data.copy.origin, 'manual');
   evidence.texts.EcoSport = { ...evidence.texts.EcoSport, propuestas: options, edited: edit, clipboardAndReopenMatch: true };
   await close();
 
